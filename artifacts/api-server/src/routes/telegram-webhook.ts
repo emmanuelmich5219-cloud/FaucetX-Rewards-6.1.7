@@ -50,6 +50,10 @@ import {
   startTelegramPostAdBrowse,
   telegramPostAdEntryAction,
 } from "../lib/telegram-post-ad.js";
+import {
+  handleTelegramPostAdWizardCallback,
+  handleTelegramPostAdWizardMessage,
+} from "../lib/telegram-post-ad-wizard.js";
 
 const router = Router();
 const supabaseUrl = process.env["SUPABASE_URL"] ?? process.env["VITE_SUPABASE_URL"];
@@ -645,6 +649,10 @@ router.post("/telegram/webhook", async (req, res) => {
         res.json({ ok: true });
         return;
       }
+      if (await handleTelegramPostAdWizardCallback(callback)) {
+        res.json({ ok: true });
+        return;
+      }
       if (await handleTelegramTaskCallback(callback)) {
         res.json({ ok: true });
         return;
@@ -710,6 +718,10 @@ router.post("/telegram/webhook", async (req, res) => {
       res.json({ ok: true });
       return;
     }
+    if (await handleTelegramPostAdWizardMessage(message, message.from!.id)) {
+      res.json({ ok: true });
+      return;
+    }
     if (await handleTelegramForwardedBotProof(message, update.update_id ?? -1)) {
       res.json({ ok: true });
       return;
@@ -766,32 +778,17 @@ router.post("/telegram/webhook", async (req, res) => {
       res.json({ ok: true });
       return;
     }
-    if (postAdEntry === "advertiser_setup") {
+    if (postAdEntry === "wizard") {
       if (message.chat.type !== "private") {
         await sendTelegramMessage(
           message.chat.id,
-          "Open FaucetX in a private chat with the bot to create a Post Ad campaign.",
+          "Open a private chat with this bot to create a Post Ad campaign.",
           { replyMarkup: replyKeyboard },
         );
         res.json({ ok: true });
         return;
       }
-      const miniAppUrl = new URL(await configuredMiniAppUrl());
-      miniAppUrl.searchParams.set("view", "post-ad");
-      await sendTelegramMessage(
-        message.chat.id,
-        "<b>📄 Create a Post Ad</b>\n\n<i>Set up a sponsored post campaign in FaucetX. Campaigns are funded from your existing advertising balance and remain hidden from users until approved.</i>",
-        {
-          replyMarkup: {
-            inline_keyboard: [[
-              {
-                text: "📝 Open Post Ad Setup",
-                web_app: { url: miniAppUrl.toString() },
-              },
-            ]],
-          },
-        },
-      );
+      await handleTelegramPostAdWizardMessage(message, message.from!.id);
       res.json({ ok: true });
       return;
     }

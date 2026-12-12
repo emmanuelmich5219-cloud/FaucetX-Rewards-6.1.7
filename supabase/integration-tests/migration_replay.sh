@@ -83,6 +83,12 @@ docker exec "$container_name" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgre
   -f /tmp/fcx_transfer_balance_types.sql
 docker exec "$container_name" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -f /tmp/fcx_transfer_balance_types.sql
+docker cp "$repo_root/supabase/migrations/20261212150000_lock_down_legacy_fcx_transfer.sql" \
+  "$container_name:/tmp/lock_down_legacy_fcx_transfer.sql"
+docker exec "$container_name" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  -f /tmp/lock_down_legacy_fcx_transfer.sql
+docker exec "$container_name" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgres \
+  -f /tmp/lock_down_legacy_fcx_transfer.sql
 
 if docker exec -i "$container_name" psql -Xv ON_ERROR_STOP=1 -U postgres -d postgres \
   <<'SQL' >/dev/null 2>&1

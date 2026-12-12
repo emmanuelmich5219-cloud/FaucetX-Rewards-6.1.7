@@ -279,9 +279,9 @@ export async function startTelegramPostAdBrowse(
 
 export function telegramPostAdEntryAction(
   messageText: string,
-): "browse" | "advertiser_setup" | null {
+): "browse" | "wizard" | null {
   if (messageText.trim() === "📃 View Post") return "browse";
-  if (messageText.trim() === "📄 New Post Ad") return "advertiser_setup";
+  if (messageText.trim() === "📄 New Post Ad") return "wizard";
   return null;
 }
 

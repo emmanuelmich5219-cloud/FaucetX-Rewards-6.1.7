@@ -53,7 +53,7 @@ rpc_call() {
   psql "$FCX_TRANSFER_TEST_DATABASE_URL" -XAtq -v ON_ERROR_STOP=1 <<SQL
 BEGIN;
 SET LOCAL ROLE service_role;
-SELECT public.fcx_transfer(
+SELECT public.fcx_transfer_v2(
   '$sender_id'::uuid,
   'fxreceiver',
   false,
@@ -96,4 +96,32 @@ if ! awk -v balance="$sender_balance" 'BEGIN { exit !(balance >= 0) }'; then
   exit 1
 fi
 
-echo "FCX transfer duplicate replay concurrency test passed."
+for i in $(seq 1 12); do
+  printf -v concurrent_request_id '00000000-0000-0000-0000-00000000%04d' "$i"
+  rpc_call "$concurrent_request_id" >"$work_dir/concurrent-$i" &
+done
+wait
+
+success_count=$(grep -l '"success": true' "$work_dir"/concurrent-* | wc -l)
+if [ "$success_count" != "9" ]; then
+  echo "Concurrent distinct requests did not settle exactly the available balance." >&2
+  exit 1
+fi
+
+transaction_count=$(psql "$FCX_TRANSFER_TEST_DATABASE_URL" -XAtq -v ON_ERROR_STOP=1 -c \
+  "SELECT count(*) FROM public.fcx_transactions
+   WHERE user_id = '$sender_id' AND type = 'transfer_out'
+     AND reference_id <> '$request_id'")
+if [ "$transaction_count" != "9" ]; then
+  echo "Concurrent distinct requests created an unexpected number of transfers." >&2
+  exit 1
+fi
+
+sender_balance=$(psql "$FCX_TRANSFER_TEST_DATABASE_URL" -XAtq -v ON_ERROR_STOP=1 -c \
+  "SELECT earned_balance FROM public.profiles WHERE id = '$sender_id'")
+if ! awk -v balance="$sender_balance" 'BEGIN { exit !(balance == 0) }'; then
+  echo "Concurrent distinct requests left an unexpected sender balance." >&2
+  exit 1
+fi
+
+echo "FCX transfer replay and overspend concurrency tests passed."

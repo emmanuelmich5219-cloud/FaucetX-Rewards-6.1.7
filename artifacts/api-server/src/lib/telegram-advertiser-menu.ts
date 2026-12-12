@@ -121,7 +121,7 @@ export function telegramAdvertiserMenu(
       return menu(
         "<b>📄 Post Ad Advertising</b>\n\n" +
           "<i>Promote an original public post and reward users for verified views.</i>\n\n" +
-          "Create a Post Ad in FaucetX. Your campaign remains pending review until an administrator approves it.",
+          "Create and submit your campaign here in Telegram. It remains pending review and hidden from users until an administrator approves it.",
         [[BACK_TO_NEW_AD_BUTTON], [HOME_BUTTON]],
       );
     case "💻 New Surf Ad":

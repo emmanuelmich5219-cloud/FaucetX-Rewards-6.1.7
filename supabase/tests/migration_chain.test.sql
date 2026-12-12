@@ -39,15 +39,15 @@ SELECT ok(
 );
 SELECT ok(
   has_function_privilege(
-    'service_role', 'public.fcx_transfer(uuid,text,boolean,numeric,text)', 'EXECUTE'
+    'service_role', 'public.fcx_transfer_v2(uuid,text,boolean,numeric,text)', 'EXECUTE'
   ),
-  'server-side transfer RPC is available to service role'
+  'server-side five-argument transfer RPC is available to service role'
 );
 SELECT ok(
   NOT has_function_privilege(
-    'authenticated', 'public.fcx_transfer(uuid,text,boolean,numeric,text)', 'EXECUTE'
+    'authenticated', 'public.fcx_transfer_v2(uuid,text,boolean,numeric,text)', 'EXECUTE'
   ),
-  'users cannot directly invoke the legacy transfer RPC'
+  'users cannot directly invoke the transfer RPC'
 );
 SELECT ok(
   NOT EXISTS (
