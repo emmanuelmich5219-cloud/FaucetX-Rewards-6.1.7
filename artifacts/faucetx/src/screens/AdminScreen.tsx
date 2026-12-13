@@ -505,23 +505,35 @@ function EconomyTab() {
 
   useEffect(() => {
     (async () => {
-      const [{ data }, levelResp] = await Promise.all([
-        supabase.from('platform_settings').select('*').limit(1).single(),
-        fetch(apiUrl('/api/admin/withdrawal-levels')),
-      ]);
+      try {
+        const session = (await supabase.auth.getSession()).data.session;
+        if (!session) throw new Error('Not authenticated');
+        const [{ settings }, levelResp] = await Promise.all([
+          fetch(apiUrl('/api/admin/settings'), {
+            headers: { Authorization: `Bearer ${session.access_token}` },
+          }).then(async (response) => {
+            const data = await readApiResponse(response);
+            if (!response.ok || !data.settings || typeof data.settings !== 'object') {
+              throw new Error(apiErrorMessage(data, response, 'Could not load platform settings'));
+            }
+            return data as { settings: PlatformSettings };
+          }),
+          fetch(apiUrl('/api/admin/withdrawal-levels')),
+        ]);
+        setSettings(settings);
+        setDraft(settings);
 
-      if (data) {
-        setSettings(data as PlatformSettings);
-        setDraft(data as PlatformSettings);
-      }
-
-      if (levelResp.ok) {
-        const levelData = await readApiResponse(levelResp);
-        if (Array.isArray(levelData.levels)) {
-          setWithdrawalLevels(levelData.levels as typeof withdrawalLevels);
+        if (levelResp.ok) {
+          const levelData = await readApiResponse(levelResp);
+          if (Array.isArray(levelData.levels)) {
+            setWithdrawalLevels(levelData.levels as typeof withdrawalLevels);
+          }
         }
+      } catch (error) {
+        showToast('error', 'Settings unavailable', error instanceof Error ? error.message : 'Could not load platform settings');
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     })();
   }, []);
 
@@ -1626,11 +1638,20 @@ function AdminTasksTab({ adminRole }: { adminRole: string | null }) {
 
   useEffect(() => {
     void refreshSponsorContext();
-    void supabase.from('platform_settings').select('*').limit(1).single()
-      .then(({ data, error }) => {
-        if (error) showToast('error', 'Campaign pricing unavailable', error.message);
-        else if (data) setPlatformSettings(data as PlatformSettings);
+    void (async () => {
+      const session = (await supabase.auth.getSession()).data.session;
+      if (!session) throw new Error('Not authenticated');
+      const response = await fetch(apiUrl('/api/admin/settings'), {
+        headers: { Authorization: `Bearer ${session.access_token}` },
       });
+      const data = await readApiResponse(response);
+      if (!response.ok || !data.settings || typeof data.settings !== 'object') {
+        throw new Error(apiErrorMessage(data, response, 'Campaign pricing unavailable'));
+      }
+      setPlatformSettings(data.settings as PlatformSettings);
+    })().catch((error: unknown) => {
+      showToast('error', 'Campaign pricing unavailable', error instanceof Error ? error.message : 'Could not load platform settings');
+    });
   }, [refreshSponsorContext]);
 
   async function adjustSponsorFund() {

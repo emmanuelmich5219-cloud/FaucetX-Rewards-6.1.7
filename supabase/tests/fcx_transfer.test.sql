@@ -262,12 +262,20 @@ SELECT ok(
   'anonymous users cannot execute transfer RPC overload'
 );
 SELECT ok(
-  NOT has_function_privilege(
+  has_function_privilege(
     'service_role',
     'public.fcx_transfer(uuid,text,boolean,numeric,text)',
     'EXECUTE'
+  ) AND NOT has_function_privilege(
+    'anon',
+    'public.fcx_transfer(uuid,text,boolean,numeric,text)',
+    'EXECUTE'
+  ) AND NOT has_function_privilege(
+    'authenticated',
+    'public.fcx_transfer(uuid,text,boolean,numeric,text)',
+    'EXECUTE'
   ),
-  'legacy wallet-only transfer RPC is no longer executable by service role'
+  'legacy transfer remains available to the server but not direct client callers'
 );
 
 SELECT * FROM finish();

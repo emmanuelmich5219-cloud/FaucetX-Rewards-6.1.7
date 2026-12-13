@@ -1,6 +1,6 @@
 BEGIN;
 
-SELECT plan(16);
+SELECT plan(18);
 
 SET LOCAL ROLE postgres;
 INSERT INTO auth.users (id) VALUES
@@ -58,6 +58,24 @@ SELECT is(
   )->>'success',
   'false',
   'client-supplied ad event IDs cannot settle mining boosts'
+);
+SELECT is(
+  public.verify_ad_view(
+    '00000000-0000-0000-0000-000000009621',
+    'unknown-provider',
+    'client-forged-ad-event'
+  )->>'error',
+  'Invalid ad verification request',
+  'unsupported providers are rejected'
+);
+SELECT is(
+  public.verify_ad_view(
+    NULL,
+    'adsgram',
+    'client-forged-ad-event'
+  )->>'error',
+  'Invalid ad verification request',
+  'missing ad view identifiers are rejected'
 );
 SELECT is(
   (SELECT completion_count FROM public.ad_views

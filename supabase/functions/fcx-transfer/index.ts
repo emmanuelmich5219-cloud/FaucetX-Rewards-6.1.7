@@ -161,6 +161,18 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    const { error: paymentStatusError } = await supabase
+      .from("payment_requests")
+      .update({ status: "paid", paid_at: new Date().toISOString() })
+      .eq("id", cleanRequestId)
+      .eq("sender_id", sender_id)
+      .eq("requester_id", result.recipient_id)
+      .eq("amount", amount)
+      .eq("status", "pending");
+    if (paymentStatusError) {
+      console.error("Payment request settlement error:", paymentStatusError);
+    }
+
     // The transfer RPC writes both ledger rows atomically; this call only
     // broadcasts the committed result.
     await supabase.channel("fcx-pay").send({

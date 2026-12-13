@@ -90,6 +90,20 @@ docker exec "$container_name" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgre
 docker exec "$container_name" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgres \
   -f /tmp/lock_down_legacy_fcx_transfer.sql
 
+for migration_name in \
+  20261213030000_reconcile_ton_swap_currency.sql \
+  20261213031000_reconcile_wallet_rls.sql \
+  20261213032000_preserve_server_fcx_transfer.sql \
+  20261213040000_secure_admin_mining_rpcs.sql
+do
+  docker cp "$repo_root/supabase/migrations/$migration_name" \
+    "$container_name:/tmp/$migration_name"
+  docker exec "$container_name" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgres \
+    -f "/tmp/$migration_name"
+  docker exec "$container_name" psql -Xq -v ON_ERROR_STOP=1 -U postgres -d postgres \
+    -f "/tmp/$migration_name"
+done
+
 if docker exec -i "$container_name" psql -Xv ON_ERROR_STOP=1 -U postgres -d postgres \
   <<'SQL' >/dev/null 2>&1
 BEGIN;

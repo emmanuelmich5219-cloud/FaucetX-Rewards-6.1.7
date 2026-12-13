@@ -4,6 +4,7 @@ import { logger } from "../lib/logger.js";
 import { sendTelegramMessage } from "../lib/telegram-bot.js";
 import { notifyWithdrawalApproved } from "../lib/withdrawal-notifications.js";
 import { validateTelegramChannelCampaignSettings } from "../lib/telegram-channel-campaign-settings.js";
+import { sanitizeAdminPlatformSettings } from "../lib/admin-platform-settings.js";
 
 const router: IRouter = Router();
 
@@ -824,7 +825,7 @@ router.put("/admin/settings", async (req: Request, res: Response) => {
       });
     }
 
-    res.json({ success: true, settings: fresh });
+    res.json({ success: true, settings: sanitizeAdminPlatformSettings(fresh) });
   } catch (err) {
     handleError(res, err);
   }
@@ -1234,7 +1235,7 @@ router.get("/admin/settings", async (req: Request, res: Response) => {
       throw Object.assign(new Error("Settings not found"), { status: 404 });
     }
 
-    res.json({ settings: data });
+    res.json({ settings: sanitizeAdminPlatformSettings(data) });
   } catch (err) {
     handleError(res, err);
   }

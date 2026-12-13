@@ -196,8 +196,9 @@
       "dependencies": [
         "npm:@replit/connectors-sdk@~0.4.1",
         "npm:prettier@^3.9.5",
-        "npm:supabase@^3.4.0",
-        "npm:typescript@~5.9.3"
+        "npm:supabase@^3.5.0",
+        "npm:typescript@~5.9.3",
+        "npm:vercel@^68.6.0"
       ]
     }
   }

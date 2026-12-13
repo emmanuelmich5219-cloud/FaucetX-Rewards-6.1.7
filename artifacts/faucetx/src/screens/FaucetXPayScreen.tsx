@@ -1011,7 +1011,6 @@ function RequestView({ profile, paymentRequests, onRefresh }: { profile: Profile
       );
       const data = await res.json();
       if (!res.ok || data.error) throw new Error(data.error);
-      await supabase.from('payment_requests').update({ status: 'paid', paid_at: new Date().toISOString() }).eq('id', req.id);
       hapticNotify('success');
       showToast('success', 'Paid!', `${formatFCX(req.amount)} FCX sent`);
       onRefresh();
