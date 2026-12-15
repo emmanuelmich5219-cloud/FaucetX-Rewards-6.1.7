@@ -18,22 +18,25 @@ test("Bot Admin Mode distinguishes primary identity from the immediate ON/OFF se
     await telegramBotAdminState(8307302561, rpcClient({
       is_primary: true,
       mode_enabled: true,
+      test_mode_enabled: true,
     })),
-    { isPrimary: true, modeEnabled: true },
+    { isPrimary: true, modeEnabled: true, testModeEnabled: true },
   );
   assert.deepEqual(
     await telegramBotAdminState(8307302561, rpcClient({
       is_primary: true,
       mode_enabled: false,
+      test_mode_enabled: false,
     })),
-    { isPrimary: true, modeEnabled: false },
+    { isPrimary: true, modeEnabled: false, testModeEnabled: false },
   );
   assert.deepEqual(
     await telegramBotAdminState(123456, rpcClient({
       is_primary: false,
       mode_enabled: false,
+      test_mode_enabled: false,
     })),
-    { isPrimary: false, modeEnabled: false },
+    { isPrimary: false, modeEnabled: false, testModeEnabled: false },
   );
 });
 
@@ -51,6 +54,15 @@ test("Bot Admin Mode fails closed for invalid identities and RPC failures", asyn
     telegramBotAdminState(123456, rpcClient({
       is_primary: false,
       mode_enabled: true,
+      test_mode_enabled: true,
+    })),
+    /invalid authorization result/,
+  );
+  await assert.rejects(
+    telegramBotAdminState(8307302561, rpcClient({
+      is_primary: true,
+      mode_enabled: false,
+      test_mode_enabled: true,
     })),
     /invalid authorization result/,
   );

@@ -580,7 +580,7 @@ export function UnifiedTaskMarketplace({
           setLocalCustomSessions((previous) => ({ ...previous, [selected.task.id]: openedSession }));
         }
         openExternalLink(selected.task.url);
-      } else {
+      } else if (selected.source === 'offerwallme') {
         if (!token || !selectedOfferwallSession) throw new Error('Offerwall.me task session is unavailable.');
         const ticket = selected.task.launchTicket
           ?? await getOfferwallMeLaunchTicket(token, selectedOfferwallSession.id);

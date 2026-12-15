@@ -664,6 +664,28 @@ router.put("/admin/settings", async (req: Request, res: Response) => {
     if ("bot_admin_mode" in payload && typeof payload["bot_admin_mode"] !== "boolean") {
       throw Object.assign(new Error("bot_admin_mode must be a boolean"), { status: 400 });
     }
+    if ("bot_test_mode" in payload && typeof payload["bot_test_mode"] !== "boolean") {
+      throw Object.assign(new Error("bot_test_mode must be a boolean"), { status: 400 });
+    }
+    if ("bot_test_mode" in payload || payload["bot_admin_mode"] === false) {
+      const { data: current, error: modeError } = await admin
+        .from("platform_settings")
+        .select("bot_admin_mode,bot_test_mode")
+        .eq("id", 1)
+        .single();
+      if (modeError || !current) {
+        throw Object.assign(new Error("Could not verify Telegram Bot Admin Mode settings"), { status: 500 });
+      }
+      const nextAdminMode = typeof payload["bot_admin_mode"] === "boolean"
+        ? payload["bot_admin_mode"]
+        : current.bot_admin_mode;
+      const nextTestMode = typeof payload["bot_test_mode"] === "boolean"
+        ? payload["bot_test_mode"]
+        : current.bot_test_mode;
+      if (nextTestMode && !nextAdminMode) {
+        throw Object.assign(new Error("Test Mode requires Bot Admin Mode to be ON"), { status: 400 });
+      }
+    }
     if ("daily_follow_signup_window_days" in payload) {
       const value = payload["daily_follow_signup_window_days"];
       if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 30) {

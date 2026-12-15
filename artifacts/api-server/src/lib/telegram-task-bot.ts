@@ -7,6 +7,7 @@ import {
 } from "./telegram-bot.js";
 import { getAdminClient } from "./supabaseAdmin.js";
 import { telegramInternalServiceOptions } from "./telegram-internal-service.js";
+import { telegramBotAdminState } from "./telegram-bot-admin-mode.js";
 import {
   eligibleTelegramTasks,
   escapeTelegramText,
@@ -44,6 +45,9 @@ type BrowseSession = {
   unavailable_task_ids: string[];
   current_task_id: string | null;
   current_task_session_id: string | null;
+  admin_test_mode: boolean;
+  current_test_campaign_id: string | null;
+  current_test_task_session_id: string | null;
   awaiting_task_session_id: string | null;
   awaiting_input_mode: "code" | null;
   message_id: number | null;
@@ -128,6 +132,15 @@ function asBrowseSession(value: unknown): BrowseSession | null {
     current_task_session_id:
       typeof row.current_task_session_id === "string"
         ? row.current_task_session_id
+        : null,
+    admin_test_mode: row.admin_test_mode === true,
+    current_test_campaign_id:
+      typeof row.current_test_campaign_id === "string"
+        ? row.current_test_campaign_id
+        : null,
+    current_test_task_session_id:
+      typeof row.current_test_task_session_id === "string"
+        ? row.current_test_task_session_id
         : null,
     awaiting_task_session_id:
       typeof row.awaiting_task_session_id === "string"
@@ -428,6 +441,122 @@ async function eligibleTasksFor(
   );
 }
 
+type AdminTestTaskEntry = {
+  task: TelegramTask;
+  campaign: TelegramTaskCampaign;
+  verificationConfiguration: JsonRecord;
+  sessionId: string | null;
+};
+
+async function adminTestTasksFor(
+  admin: AdminClient,
+  profile: TelegramProfile,
+  category: TelegramTaskCategory,
+): Promise<AdminTestTaskEntry[]> {
+  const { data, error } = await admin.rpc(
+    "get_telegram_admin_test_tasks_for_bot",
+    {
+      p_profile_id: profile.id,
+      p_telegram_user_id: profile.telegram_id,
+      p_category: category,
+    },
+  );
+  if (error) throw new Error("Unable to load isolated Telegram test tasks.");
+  if (!Array.isArray(data)) {
+    throw new Error("Isolated Telegram test tasks returned invalid data.");
+  }
+  return data.map((value) => {
+    const row = object(value);
+    const id = text(row.id);
+    const campaignType = text(row.campaign_type);
+    const destinationUrl = text(row.destination_url);
+    const verificationConfiguration = object(row.verification_configuration);
+    const configuration = object(row.configuration);
+    if (
+      !id ||
+      (campaignType !== "channel" &&
+        campaignType !== "group" &&
+        campaignType !== "bot") ||
+      !destinationUrl ||
+      !["telegram_membership", "admin_simulation"].includes(
+        text(verificationConfiguration.method),
+      )
+    ) {
+      throw new Error("Isolated Telegram test task returned invalid configuration.");
+    }
+    const task: TelegramTask = {
+      id,
+      title: text(row.title) || "Admin test task",
+      description: typeof row.description === "string" ? row.description : null,
+      category: "telegram_join",
+      status: "active",
+      reward_amount: 0,
+      starts_at: null,
+      expires_at: null,
+      max_participants: 0,
+      completed_count: 0,
+      budget: 0,
+      spent: 0,
+      country_targeting: [],
+      device_targeting: [],
+      task_config: null,
+    };
+    const campaign: TelegramTaskCampaign = {
+      task_id: id,
+      campaign_type: campaignType,
+      channel_url: destinationUrl,
+      channel_chat_id: text(verificationConfiguration.chat_id) || null,
+      verification_method: null,
+      retention_hours: Number(verificationConfiguration.retention_hours) || 0,
+      retention_required: verificationConfiguration.retention_required === true,
+      bot_username: text(configuration.bot_username) || null,
+      bot_objective: text(configuration.objective) || null,
+      bot_action_description: text(configuration.action_description) || null,
+    };
+    return {
+      task,
+      campaign,
+      verificationConfiguration,
+      sessionId: text(row.session_id) || null,
+    };
+  });
+}
+
+function adminTestTaskText(
+  entry: AdminTestTaskEntry,
+  category: TelegramTaskCategory,
+): string {
+  const campaign = entry.campaign;
+  const details = entry.task.description
+    ? `\n\n${escapeTelegramText(entry.task.description)}`
+    : "";
+  if (category === "join_chat") {
+    return [
+      "🧪 <b>ADMIN TEST · NO REWARD</b>",
+      "",
+      `${campaign.campaign_type === "group" ? "👥 Group" : "📣 Channel"}: <b>${escapeTelegramText(entry.task.title)}</b>`,
+      details,
+      "",
+      "1. Press 🔗 Join Chat and join the destination.",
+      "2. Return and press ✅ Joined to use the normal membership check.",
+      "3. This test never credits FCX or changes campaign statistics.",
+    ].join("\n");
+  }
+  const objective = campaign.bot_objective === "start_bot"
+    ? "Open the test Bot and press START."
+    : "Open the test Bot and complete the configured interaction.";
+  return [
+    "🧪 <b>ADMIN TEST · NO REWARD</b>",
+    "",
+    `🤖 <b>${escapeTelegramText(entry.task.title)}</b>`,
+    details,
+    "",
+    `1. Press ✉️ Message Bot. ${escapeTelegramText(objective)}`,
+    "2. Return and press ✅ Started to record this isolated test.",
+    "3. This test never credits FCX or changes campaign statistics.",
+  ].join("\n");
+}
+
 async function updateBrowse(
   admin: AdminClient,
   browse: BrowseSession,
@@ -442,6 +571,12 @@ async function updateBrowse(
         : {}),
       ...(patch.current_task_session_id !== undefined
         ? { current_task_session_id: patch.current_task_session_id }
+        : {}),
+      ...(patch.current_test_campaign_id !== undefined
+        ? { current_test_campaign_id: patch.current_test_campaign_id }
+        : {}),
+      ...(patch.current_test_task_session_id !== undefined
+        ? { current_test_task_session_id: patch.current_test_task_session_id }
         : {}),
       ...(patch.awaiting_task_session_id !== undefined
         ? { awaiting_task_session_id: patch.awaiting_task_session_id }
@@ -731,6 +866,79 @@ async function displayNextTask(
   let attempts = 0;
   while (attempts < 50) {
     attempts += 1;
+    if (browse.admin_test_mode) {
+      const entries = await adminTestTasksFor(
+        admin,
+        profile,
+        browse.category,
+      );
+      const entry = entries.find((candidate) =>
+        !browse.skipped_task_ids.includes(candidate.task.id) &&
+        !browse.unavailable_task_ids.includes(candidate.task.id)
+      );
+      if (!entry) {
+        const next = await updateBrowse(admin, browse, browse.version, {
+          current_task_id: null,
+          current_task_session_id: null,
+          current_test_campaign_id: null,
+          current_test_task_session_id: null,
+          awaiting_task_session_id: null,
+          awaiting_input_mode: null,
+          version: browse.version + 1,
+          expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        });
+        if (!next) throw new Error("This Telegram task session has expired.");
+        const content =
+          `${announcement ? `${announcement}\n\n` : ""}<b>😔 No isolated test tasks available right now</b>\n\nThere are currently no test campaigns in this category. Normal paid tasks are not shown while Test Mode is active.`;
+        await editOrSend(admin, next, chatId, content, emptyKeyboard(next));
+        return;
+      }
+
+      const { data, error } = await admin.rpc(
+        "start_telegram_admin_test_task_for_bot",
+        {
+          p_profile_id: profile.id,
+          p_telegram_user_id: profile.telegram_id,
+          p_campaign_id: entry.task.id,
+        },
+      );
+      if (error) throw new Error("Unable to start the isolated Telegram test task.");
+      const started = ensureRpcSuccess(
+        data,
+        "Unable to start the isolated Telegram test task.",
+      );
+      const sessionId = text(started.session_id);
+      const targetUrl = telegramTaskUrl(text(started.destination_url));
+      if (
+        !sessionId ||
+        started.status !== "started" ||
+        !targetUrl ||
+        started.campaign_type !== entry.campaign.campaign_type
+      ) {
+        throw new Error("Isolated Telegram task session returned invalid data.");
+      }
+      const next = await updateBrowse(admin, browse, browse.version, {
+        current_task_id: null,
+        current_task_session_id: null,
+        current_test_campaign_id: entry.task.id,
+        current_test_task_session_id: sessionId,
+        awaiting_task_session_id: null,
+        awaiting_input_mode: null,
+        had_eligible_tasks: true,
+        version: browse.version + 1,
+        expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+      });
+      if (!next) throw new Error("This Telegram task session has expired.");
+      await editOrSend(
+        admin,
+        next,
+        chatId,
+        `${announcement ? `${announcement}\n\n` : ""}${adminTestTaskText(entry, next.category)}`,
+        taskMarkup(next, entry.task, targetUrl, entry.campaign),
+      );
+      return;
+    }
+
     const candidates = await eligibleTasksFor(
       admin,
       profile,
@@ -821,6 +1029,7 @@ async function beginBrowse(
     );
     return;
   }
+  const adminState = await telegramBotAdminState(telegramId, admin);
   const now = new Date().toISOString();
   const { error: expireError } = await admin
     .from("telegram_task_browse_sessions")
@@ -834,6 +1043,7 @@ async function beginBrowse(
       user_id: profile.id,
       telegram_user_id: telegramId,
       category,
+      admin_test_mode: adminState.testModeEnabled,
       expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
     })
     .select("*")
@@ -923,6 +1133,28 @@ async function refreshTaskCard(
   chatId: number,
   prefix = "",
 ): Promise<void> {
+  if (browse.admin_test_mode) {
+    if (!browse.current_test_campaign_id) return;
+    const entries = await adminTestTasksFor(admin, profile, browse.category);
+    const entry = entries.find((candidate) =>
+      candidate.task.id === browse.current_test_campaign_id
+    );
+    if (!entry) {
+      throw new TelegramTaskUnavailableError(
+        "This isolated Telegram test task is no longer available.",
+      );
+    }
+    const targetUrl = telegramTaskUrl(entry.campaign.channel_url);
+    if (!targetUrl) throw new Error("This test task link is unavailable.");
+    await editOrSend(
+      admin,
+      browse,
+      chatId,
+      `${prefix ? `${escapeTelegramText(prefix)}\n\n` : ""}${adminTestTaskText(entry, browse.category)}`,
+      taskMarkup(browse, entry.task, targetUrl, entry.campaign),
+    );
+    return;
+  }
   if (!browse.current_task_id) return;
   const task = await readTask(admin, browse.current_task_id);
   const campaign = await readCampaign(admin, browse.current_task_id);
@@ -944,6 +1176,138 @@ async function refreshTaskCard(
     chatId,
     content,
     taskMarkup(browse, task, url, campaign),
+  );
+}
+
+async function completeAdminTestTaskAndContinue(
+  admin: AdminClient,
+  profile: TelegramProfile,
+  browse: BrowseSession,
+  chatId: number,
+  evidence: JsonRecord,
+): Promise<void> {
+  if (!browse.current_test_campaign_id || !browse.current_test_task_session_id) {
+    throw new Error("This isolated test task session is unavailable.");
+  }
+  const { data, error } = await admin.rpc(
+    "complete_telegram_admin_test_task_for_bot",
+    {
+      p_profile_id: profile.id,
+      p_telegram_user_id: profile.telegram_id,
+      p_session_id: browse.current_test_task_session_id,
+      p_evidence: evidence,
+    },
+  );
+  if (error) throw new Error("Unable to record the isolated test completion.");
+  const result = ensureRpcSuccess(
+    data,
+    "Unable to record the isolated test completion.",
+  );
+  if (result.rewarded !== false) {
+    throw new Error("Isolated test completion returned an invalid reward state.");
+  }
+  const next = await updateBrowse(admin, browse, browse.version, {
+    current_task_id: null,
+    current_task_session_id: null,
+    current_test_campaign_id: null,
+    current_test_task_session_id: null,
+    awaiting_task_session_id: null,
+    awaiting_input_mode: null,
+    version: browse.version + 1,
+  });
+  if (!next) throw new Error("This Telegram task session has expired.");
+  await displayNextTask(
+    admin,
+    profile,
+    next,
+    chatId,
+    "✅ Test completion recorded. No FCX reward or financial transaction was created.",
+  );
+}
+
+async function verifyAdminTestMembership(
+  admin: AdminClient,
+  profile: TelegramProfile,
+  browse: BrowseSession,
+  chatId: number,
+): Promise<void> {
+  if (!browse.current_test_campaign_id || !browse.current_test_task_session_id) {
+    throw new Error("This isolated test task session is unavailable.");
+  }
+  const entries = await adminTestTasksFor(admin, profile, "join_chat");
+  const entry = entries.find((candidate) =>
+    candidate.task.id === browse.current_test_campaign_id
+  );
+  const chatIdValue = text(entry?.verificationConfiguration.chat_id);
+  if (!entry || !chatIdValue) {
+    throw new TelegramTaskUnavailableError(
+      "This test campaign has no verified Telegram destination.",
+    );
+  }
+  const member = await getTelegramChatMember(chatIdValue, profile.telegram_id);
+  if (!member) throw new Error("Telegram membership eligibility could not be checked.");
+  const precheck = membershipPrecheck(member.status, member.is_member);
+  if (precheck) {
+    await refreshTaskCard(
+      admin,
+      profile,
+      browse,
+      chatId,
+      "Telegram does not currently report you as a member. Join the chat, then press ✅ Joined again.",
+    );
+    return;
+  }
+
+  const { data, error } = await admin.rpc(
+    "record_telegram_admin_test_verification",
+    {
+      p_session_id: browse.current_test_task_session_id,
+      p_profile_id: profile.id,
+      p_evidence: {
+        method: "telegram_getChatMember",
+        campaign_type: entry.campaign.campaign_type,
+        member_status: member.status,
+        checked_at: new Date().toISOString(),
+      },
+    },
+  );
+  if (error) throw new Error("Unable to record isolated membership verification.");
+  const result = ensureRpcSuccess(
+    data,
+    "Unable to record isolated membership verification.",
+  );
+  const retentionRequired =
+    entry.verificationConfiguration.retention_required === true;
+  const retentionHours = Number(entry.verificationConfiguration.retention_hours);
+  if (retentionRequired) {
+    if (!Number.isSafeInteger(retentionHours) || retentionHours < 1) {
+      throw new Error("The isolated test campaign retention configuration is invalid.");
+    }
+    const verifiedAt = Date.parse(text(result.verified_at));
+    if (!Number.isFinite(verifiedAt)) {
+      throw new Error("Telegram membership verification returned an invalid timestamp.");
+    }
+    const remainingHours = Math.max(
+      0,
+      Math.ceil((verifiedAt + retentionHours * 3_600_000 - Date.now()) / 3_600_000),
+    );
+    if (remainingHours > 0) {
+      await refreshTaskCard(
+        admin,
+        profile,
+        browse,
+        chatId,
+        `Membership verified. Stay in the ${entry.campaign.campaign_type} for ${remainingHours} more hour(s), then press ✅ Joined again.`,
+      );
+      return;
+    }
+  }
+  await completeAdminTestTaskAndContinue(
+    admin,
+    profile,
+    browse,
+    chatId,
+    { source: "telegram_joined_button" },
   );
 }
 
@@ -1554,6 +1918,24 @@ async function processCallback(
     );
     return true;
   }
+  const activeAdminState = await telegramBotAdminState(
+    browse.telegram_user_id,
+    admin,
+  );
+  if (activeAdminState.testModeEnabled !== browse.admin_test_mode) {
+    const now = new Date().toISOString();
+    const { error } = await admin
+      .from("telegram_task_browse_sessions")
+      .update({ expires_at: now, updated_at: now })
+      .eq("id", browse.id)
+      .eq("version", browse.version);
+    if (error) throw new Error("Unable to invalidate the stale task session.");
+    await sendTelegramMessage(
+      message.chat.id,
+      "This task session is no longer valid because administrator authorization or Test Mode changed. Start browsing again.",
+    );
+    return true;
+  }
 
   if (action === "home") {
     const now = new Date().toISOString();
@@ -1588,7 +1970,10 @@ async function processCallback(
     return true;
   }
   if (action === "skip") {
-    if (!browse.current_task_id) {
+    const currentTaskId = browse.admin_test_mode
+      ? browse.current_test_campaign_id
+      : browse.current_task_id;
+    if (!currentTaskId) {
       await sendTelegramMessage(
         message.chat.id,
         "There is no current task to skip.",
@@ -1596,9 +1981,11 @@ async function processCallback(
       return true;
     }
     const updated = await updateBrowse(admin, browse, browse.version, {
-      skipped_task_ids: [...browse.skipped_task_ids, browse.current_task_id],
+      skipped_task_ids: [...browse.skipped_task_ids, currentTaskId],
       current_task_id: null,
       current_task_session_id: null,
+      current_test_campaign_id: null,
+      current_test_task_session_id: null,
       awaiting_task_session_id: null,
       awaiting_input_mode: null,
     });
@@ -1617,6 +2004,8 @@ async function processCallback(
       skipped_task_ids: [],
       current_task_id: null,
       current_task_session_id: null,
+      current_test_campaign_id: null,
+      current_test_task_session_id: null,
       awaiting_task_session_id: null,
       awaiting_input_mode: null,
     });
@@ -1635,18 +2024,86 @@ async function processCallback(
     return true;
   }
   if (action === "report") {
+    if (browse.admin_test_mode) {
+      await refreshTaskCard(
+        admin,
+        profile,
+        browse,
+        message.chat.id,
+        "Reports are disabled for isolated test campaigns.",
+      );
+      return true;
+    }
     await handleReport(admin, browse, message.chat.id);
     return true;
   }
   if (action === "cancel_report") {
+    if (browse.admin_test_mode) return true;
     await refreshTaskCard(admin, profile, browse, message.chat.id);
     return true;
   }
   if (/^r[1-4]$/.test(action)) {
+    if (browse.admin_test_mode) return true;
     await recordTaskReport(admin, profile, browse, action, message.chat.id);
     return true;
   }
   if (action === "joined" || action === "started") {
+    if (browse.admin_test_mode) {
+      if (
+        !browse.current_test_campaign_id ||
+        !browse.current_test_task_session_id
+      ) {
+        await sendTelegramMessage(
+          message.chat.id,
+          "This isolated test task button has expired.",
+        );
+        return true;
+      }
+      if (action === "joined") {
+        if (browse.category !== "join_chat") {
+          await sendTelegramMessage(
+            message.chat.id,
+            "This button is not valid for the current test campaign.",
+          );
+          return true;
+        }
+        await verifyAdminTestMembership(
+          admin,
+          profile,
+          browse,
+          message.chat.id,
+        );
+      } else {
+        if (browse.category !== "message_bot") {
+          await sendTelegramMessage(
+            message.chat.id,
+            "This button is not valid for the current test campaign.",
+          );
+          return true;
+        }
+        const entries = await adminTestTasksFor(admin, profile, "message_bot");
+        const entry = entries.find((candidate) =>
+          candidate.task.id === browse.current_test_campaign_id
+        );
+        if (
+          !entry ||
+          entry.campaign.campaign_type !== "bot" ||
+          entry.verificationConfiguration.method !== "admin_simulation"
+        ) {
+          throw new TelegramTaskUnavailableError(
+            "This test Bot task does not support isolated completion.",
+          );
+        }
+        await completeAdminTestTaskAndContinue(
+          admin,
+          profile,
+          browse,
+          message.chat.id,
+          { source: "telegram_started_button" },
+        );
+      }
+      return true;
+    }
     if (!browse.current_task_id || !browse.current_task_session_id) {
       await sendTelegramMessage(
         message.chat.id,
@@ -1822,6 +2279,27 @@ export async function handleTelegramTaskText(
   const profile = await telegramProfile(admin, message.from.id);
   if (!profile) return false;
   const browse = await currentBrowseForUser(admin, profile);
+  if (browse) {
+    const activeAdminState = await telegramBotAdminState(
+      browse.telegram_user_id,
+      admin,
+    );
+    if (activeAdminState.testModeEnabled !== browse.admin_test_mode) {
+      const now = new Date().toISOString();
+      const { error } = await admin
+        .from("telegram_task_browse_sessions")
+        .update({ expires_at: now, updated_at: now })
+        .eq("id", browse.id)
+        .eq("version", browse.version);
+      if (error) throw new Error("Unable to invalidate the stale task session.");
+      await sendTelegramMessage(
+        message.chat.id,
+        "This task session is no longer valid because administrator authorization or Test Mode changed. Start browsing again.",
+      );
+      return true;
+    }
+  }
+  if (browse?.admin_test_mode) return false;
   if (
     !browse?.current_task_id ||
     browse.awaiting_task_session_id !== browse.current_task_session_id ||

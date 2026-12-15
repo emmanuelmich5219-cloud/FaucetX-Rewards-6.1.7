@@ -19,7 +19,7 @@ import {
 } from "../lib/telegram-feature-access.js";
 import {
   telegramBotAdminMenu,
-  telegramBotAdminModeEnabled,
+  telegramBotAdminState,
   telegramBotUserReplyKeyboard,
 } from "../lib/telegram-bot-admin-mode.js";
 import {
@@ -686,14 +686,24 @@ router.post("/telegram/webhook", async (req, res) => {
     const messageText = message.text?.trim();
     const botAdminCommand = messageText?.split(/\s+/)[0]?.toLowerCase().split("@")[0];
     if (botAdminCommand === "/botadmin") {
-      if (!await telegramBotAdminModeEnabled(message.from!.id)) {
+      const adminState = await telegramBotAdminState(message.from!.id);
+      if (!adminState.modeEnabled) {
         await sendTelegramMessage(message.chat.id, "Bot Admin Mode is unavailable.", {
           replyMarkup: replyKeyboard,
         });
         res.json({ ok: true });
         return;
       }
-      if (messageText === "📊 Ads" && await telegramBotAdminModeEnabled(message.from!.id)) {
+      if (!adminState.testModeEnabled) {
+        await sendTelegramMessage(
+          message.chat.id,
+          "Real Bot Admin campaigns are unavailable until platform-sponsored funding and verified settlement are connected.",
+          { replyMarkup: replyKeyboard },
+        );
+        res.json({ ok: true });
+        return;
+      }
+      if (messageText === "📊 Ads" && adminState.modeEnabled) {
         const adminMenu = telegramBotAdminMenu();
         await sendTelegramMessage(message.chat.id, adminMenu.text, {
           replyMarkup: adminMenu.replyMarkup,

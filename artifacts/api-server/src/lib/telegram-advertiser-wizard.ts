@@ -12,6 +12,8 @@ import { sendTelegramMessage } from "./telegram-bot.js";
 import {
   telegramBotAdminMenu,
   telegramBotAdminModeEnabled,
+  telegramBotAdminState,
+  telegramBotTestModeEnabled,
   telegramBotUserReplyKeyboard,
 } from "./telegram-bot-admin-mode.ts";
 import {
@@ -52,12 +54,14 @@ type Wizard = {
   version: number;
   campaign_type: "channel" | "group" | "bot";
   admin_test_mode?: boolean;
+  bot_admin_mode_snapshot?: boolean;
 };
 type AdvertiserIdentity = {
   admin: ReturnType<typeof getAdminClient>;
   profileId: string;
   advertiserId: string | null;
   botAdminMode: boolean;
+  botTestMode: boolean;
 };
 
 const controls = {
@@ -239,7 +243,7 @@ async function promptForStep(
     if (!Number.isFinite(minimumBudget) || minimumBudget <= 0) {
       throw new Error("The current minimum campaign budget is unavailable.");
     }
-    if (linked.botAdminMode) {
+    if (linked.botTestMode) {
       return `<b>💰 Campaign budget — isolated admin test</b>\n\n<i>Enter a positive USD amount. The configured minimum is waived for this test. No Advertising Balance is required or changed, and this campaign will never be activated for paid delivery.</i>\n\n<b>Maximum campaign budget:</b> $${escapeHtml(data.telegram_channel_max_budget_usd)} USD`;
     }
     if (!linked.advertiserId) throw new Error("An active advertiser account is required for a live campaign.");
@@ -373,7 +377,11 @@ async function identity(telegramId: number, allowBotAdminTest = false): Promise<
     stage: "profile_lookup",
   });
   if (!profile) return null;
-  const botAdminMode = allowBotAdminTest && await telegramBotAdminModeEnabled(telegramId, admin);
+  const botAdminState = allowBotAdminTest
+    ? await telegramBotAdminState(telegramId, admin)
+    : null;
+  const botAdminMode = botAdminState?.modeEnabled ?? false;
+  const botTestMode = botAdminState?.testModeEnabled ?? false;
   const { data: advertiser, error: advertiserError } = await admin.from("advertisers")
     .select("id,status").eq("user_id", profile.id).maybeSingle();
   if (advertiserError) throw Object.assign(new Error(advertiserError.message), {
@@ -384,7 +392,21 @@ async function identity(telegramId: number, allowBotAdminTest = false): Promise<
   });
   const advertiserId = advertiser?.status === "active" ? advertiser.id as string : null;
   if (!advertiserId && !botAdminMode) return null;
-  return { admin, profileId: profile.id as string, advertiserId, botAdminMode };
+  return {
+    admin,
+    profileId: profile.id as string,
+    advertiserId,
+    botAdminMode,
+    botTestMode,
+  };
+}
+
+function wizardModeMatchesCurrentState(
+  wizard: Wizard,
+  linked: NonNullable<Awaited<ReturnType<typeof identity>>>,
+): boolean {
+  return Boolean(wizard.bot_admin_mode_snapshot) === linked.botAdminMode &&
+    Boolean(wizard.admin_test_mode) === linked.botTestMode;
 }
 
 async function activeWizard(
@@ -396,7 +418,7 @@ async function activeWizard(
   if (!linked) return null;
   logger.info({ request_id: requestId, stage: "existing_draft_check_started", action: "telegram_wizard_resume" }, "Telegram campaign draft check started");
   const { data, error } = await linked.admin.from("telegram_advertiser_wizards")
-    .select("id,telegram_user_id,step,draft,version,campaign_type,admin_test_mode")
+    .select("id,telegram_user_id,step,draft,version,campaign_type,admin_test_mode,bot_admin_mode_snapshot")
     .eq("profile_id", linked.profileId).eq("telegram_user_id", telegramId)
     .eq("status", "collecting").gt("expires_at", new Date().toISOString()).maybeSingle();
   if (error) throw Object.assign(new Error(error.message), {
@@ -407,7 +429,9 @@ async function activeWizard(
   });
   logger.info({ request_id: requestId, stage: "existing_draft_check_completed", action: "telegram_wizard_resume", draft_found: Boolean(data) }, "Telegram campaign draft check completed");
   if (!data || !isRecord(data.draft)) return null;
-  return { identity: linked, wizard: data as Wizard };
+  const wizard = data as Wizard;
+  if (!wizardModeMatchesCurrentState(wizard, linked)) return null;
+  return { identity: linked, wizard };
 }
 
 async function saveWizard(
@@ -716,9 +740,14 @@ export async function handleTelegramAdvertiserWizard(
     ["🧪 Test Channel Campaign", "channel"],
     ["🧪 Test Group Campaign", "group"],
     ["🧪 Test Bot Campaign", "bot"],
+    ["🧪 Test Post Ad", "post_ad"],
   ] as const);
-  const testMenuType = testMenuTypes.get(input as "🧪 Test Channel Campaign" | "🧪 Test Group Campaign" | "🧪 Test Bot Campaign");
-  if (testMenuType && !await telegramBotAdminModeEnabled(telegramId)) {
+  const testMenuType = testMenuTypes.get(input as
+    | "🧪 Test Channel Campaign"
+    | "🧪 Test Group Campaign"
+    | "🧪 Test Bot Campaign"
+    | "🧪 Test Post Ad");
+  if (testMenuType && !await telegramBotTestModeEnabled(telegramId)) {
     await sendTelegramMessage(chatId, "Bot Admin Mode is unavailable.", {
       replyMarkup: telegramBotUserReplyKeyboard,
     });
@@ -726,7 +755,7 @@ export async function handleTelegramAdvertiserWizard(
   }
   if (
     ["📁 My Ads", "📊 My Ads", "📣 My Chat Ads", "🤖 My Bot Ads"].includes(input) &&
-    await telegramBotAdminModeEnabled(telegramId)
+    await telegramBotTestModeEnabled(telegramId)
   ) {
     const adminMenu = telegramBotAdminMenu();
     await sendTelegramMessage(chatId, adminMenu.text, {
@@ -757,6 +786,13 @@ export async function handleTelegramAdvertiserWizard(
       await sendTelegramMessage(chatId, "<b>🔗 Link your account</b>\n\n<i>Connect your Telegram account to an active FaucetX advertiser account before creating a campaign.</i>");
       return true;
     }
+    if (linked.botAdminMode && !linked.botTestMode) {
+      await sendTelegramMessage(
+        chatId,
+        "<b>🛡️ Real Bot Admin campaigns are not ready</b>\n\n<i>Platform-sponsored funding and verified settlement must be connected before live campaigns can be created. No advertiser balance or campaign was changed.</i>",
+      );
+      return true;
+    }
     let active: Awaited<ReturnType<typeof activeWizard>>;
     try {
       active = await activeWizard(telegramId, requestId, true);
@@ -774,10 +810,10 @@ export async function handleTelegramAdvertiserWizard(
     }
     if (active) {
       const current = active.wizard;
-      if (linked.botAdminMode && !current.admin_test_mode) {
+      if (!wizardModeMatchesCurrentState(current, linked)) {
         await sendTelegramMessage(
           chatId,
-          "<b>🧪 Existing live draft paused</b>\n\n<i>Bot Admin Mode only permits isolated test campaigns. Cancel this older live draft before starting a test.</i>",
+          "<b>⚠️ Existing draft mode changed</b>\n\n<i>Cancel this stale draft and start again under the current Bot Admin and Test Mode settings.</i>",
           { replyMarkup: controls },
         );
         return true;
@@ -865,12 +901,12 @@ export async function handleTelegramAdvertiserWizard(
   let { wizard } = active;
   const { identity: linked } = active;
   if (
-    linked.botAdminMode && !wizard.admin_test_mode &&
+    !wizardModeMatchesCurrentState(wizard, linked) &&
     !["🏠 Home", "❌ Cancel"].includes(input) && input.toLowerCase() !== "/cancel"
   ) {
     await sendTelegramMessage(
       chatId,
-      "<b>🧪 Bot Admin Mode is enabled</b>\n\n<i>This is a live advertiser draft, not an isolated test. Cancel it before starting a test campaign.</i>",
+      "<b>⚠️ Campaign mode changed</b>\n\n<i>This wizard was created under different Bot Admin or Test Mode settings. Cancel it and start a new campaign.</i>",
       { replyMarkup: controls },
     );
     return true;
@@ -996,7 +1032,7 @@ export async function handleTelegramAdvertiserWizardCallback(
     return true;
   }
   const { data: row, error } = await linked.admin.from("telegram_advertiser_wizards")
-    .select("id,telegram_user_id,step,draft,version,campaign_type,status,admin_test_mode")
+    .select("id,telegram_user_id,step,draft,version,campaign_type,status,admin_test_mode,bot_admin_mode_snapshot")
     .eq("id", parsed.wizardId)
     .eq("profile_id", linked.profileId)
     .eq("telegram_user_id", callback.from.id)
@@ -1010,11 +1046,11 @@ export async function handleTelegramAdvertiserWizardCallback(
     return true;
   }
   let wizard = row as Wizard & { status: string };
-  if (linked.botAdminMode && !wizard.admin_test_mode &&
+  if (!wizardModeMatchesCurrentState(wizard, linked) &&
       !("action" in parsed && parsed.action === "cancel")) {
     await sendTelegramMessage(
       chat.id,
-      "<b>🧪 Bot Admin Mode is enabled</b>\n\n<i>Only isolated test campaigns can be continued from the bot while this mode is on.</i>",
+      "<b>⚠️ Campaign mode changed</b>\n\n<i>This wizard was created under different Bot Admin or Test Mode settings. Cancel it and start a new campaign.</i>",
     );
     return true;
   }

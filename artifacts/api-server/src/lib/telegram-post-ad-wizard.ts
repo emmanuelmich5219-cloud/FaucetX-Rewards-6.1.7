@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { downloadTelegramFile, sendTelegramMessage } from "./telegram-bot.js";
 import { getAdminClient } from "./supabaseAdmin.js";
 import { telegramAdvertiserMenu } from "./telegram-advertiser-menu.js";
+import { telegramBotAdminState } from "./telegram-bot-admin-mode.js";
 
 type JsonRecord = Record<string, unknown>;
 type WizardStep =
@@ -25,6 +26,8 @@ type Wizard = {
   version: number;
   status: string;
   expires_at: string;
+  admin_test_mode?: boolean;
+  bot_admin_mode_snapshot?: boolean;
 };
 
 type TelegramPhoto = { file_id: string; file_size?: number };
@@ -153,7 +156,7 @@ function escapeOptional(value: unknown): string {
     : "Not provided";
 }
 
-export function telegramPostAdWizardSummary(draft: JsonRecord): string {
+export function telegramPostAdWizardSummary(draft: JsonRecord, testMode = false): string {
   const image = typeof draft.post_image_url === "string" && draft.post_image_url
     ? "Uploaded"
     : "Not provided";
@@ -169,7 +172,9 @@ export function telegramPostAdWizardSummary(draft: JsonRecord): string {
     `<b>Total budget:</b> $${formatAmount(draft.budget_usd)} USD`,
     `<b>Campaign duration:</b> ${formatAmount(draft.duration_days, 0)} days`,
     "",
-    "<i>Maximum available views and the exact reservation are calculated and checked by the server.</i>",
+    testMode
+      ? "<i>Test only: this configuration is isolated, is never published, and does not reserve funds or credit rewards.</i>"
+      : "<i>Maximum available views and the exact reservation are calculated and checked by the server.</i>",
   ].join("\n");
 }
 
@@ -268,20 +273,31 @@ function previousStep(step: WizardStep): WizardStep | null {
   return index > 0 ? STEPS[index - 1]! : null;
 }
 
-type WizardIdentity = { admin: SupabaseClient; profileId: string };
+type WizardIdentity = { admin: SupabaseClient; profileId: string; testMode: boolean };
 
-async function linkedAdvertiser(telegramId: number): Promise<WizardIdentity | null> {
+async function linkedAdvertiser(
+  telegramId: number,
+  allowAdminTest = false,
+): Promise<WizardIdentity | null> {
   if (!Number.isSafeInteger(telegramId) || telegramId <= 0) return null;
   const admin = getAdminClient();
   const { data: profile, error: profileError } = await admin.from("profiles")
     .select("id").eq("telegram_id", telegramId).maybeSingle();
   if (profileError) throw new Error("Unable to verify your linked FaucetX account.");
   if (!profile) return null;
+  const adminState = allowAdminTest
+    ? await telegramBotAdminState(telegramId, admin)
+    : null;
   const { data: advertiser, error: advertiserError } = await admin.from("advertisers")
     .select("id,status").eq("user_id", profile.id).maybeSingle();
   if (advertiserError) throw new Error("Unable to verify your advertiser account.");
-  if (!advertiser || advertiser.status !== "active") return null;
-  return { admin, profileId: profile.id };
+  const activeAdvertiser = advertiser?.status === "active";
+  if (!activeAdvertiser && !adminState?.testModeEnabled) return null;
+  return {
+    admin,
+    profileId: profile.id,
+    testMode: Boolean(adminState?.testModeEnabled),
+  };
 }
 
 async function activeWizard(
@@ -289,7 +305,7 @@ async function activeWizard(
   telegramId: number,
 ): Promise<Wizard | null> {
   const { data, error } = await linked.admin.from("telegram_advertiser_wizards")
-    .select("id,profile_id,telegram_user_id,step,draft,version,status")
+    .select("id,profile_id,telegram_user_id,step,draft,version,status,admin_test_mode,bot_admin_mode_snapshot")
     .eq("profile_id", linked.profileId)
     .eq("telegram_user_id", telegramId)
     .eq("campaign_type", "post_ad")
@@ -333,7 +349,7 @@ async function showWizard(
   if (wizard.step === "review") {
     await sendTelegramMessage(
       chatId,
-      `${prefix}${telegramPostAdWizardSummary(wizard.draft)}`,
+        `${prefix}${telegramPostAdWizardSummary(wizard.draft, Boolean(wizard.admin_test_mode))}`,
       { replyMarkup: reviewMarkup(wizard) },
     );
     return;
@@ -347,11 +363,11 @@ async function startWizard(
   chatId: number,
   telegramId: number,
 ): Promise<void> {
-  const linked = await linkedAdvertiser(telegramId);
+  const linked = await linkedAdvertiser(telegramId, true);
   if (!linked) {
     await sendTelegramMessage(
       chatId,
-      "<b>🔗 Advertiser account required</b>\n\n<i>Link your Telegram account to an active FaucetX advertiser account before creating a Post Ad.</i>",
+      "<b>🔗 Account required</b>\n\n<i>Link an active advertiser account, or enable Bot Admin Mode and Test Mode for an isolated administrator test.</i>",
       { replyMarkup: telegramAdvertiserMenu("📊 Ads")?.replyMarkup },
     );
     return;
@@ -378,6 +394,8 @@ async function startWizard(
     version: 0,
     status: "collecting",
     expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    admin_test_mode: linked.testMode,
+    bot_admin_mode_snapshot: linked.testMode,
   };
   await sendTelegramMessage(
     chatId,
@@ -519,13 +537,18 @@ export async function handleTelegramPostAdWizardMessage(
   telegramId: number,
 ): Promise<boolean> {
   const text = message.text?.trim() ?? "";
-  if (text !== "📄 New Post Ad" && !message.photo?.length && !text) return false;
+  const testStart = text === "🧪 Test Post Ad";
+  if (text !== "📄 New Post Ad" && !testStart && !message.photo?.length && !text) return false;
   if (message.chat.type !== "private" || message.chat.id !== telegramId) return false;
-  if (text === "📄 New Post Ad") {
+  if (testStart && !(await telegramBotAdminState(telegramId)).testModeEnabled) {
+    await sendTelegramMessage(message.chat.id, "Bot Admin Mode and Test Mode must both be ON.");
+    return true;
+  }
+  if (text === "📄 New Post Ad" || testStart) {
     await startWizard(message.chat.id, telegramId);
     return true;
   }
-  const linked = await linkedAdvertiser(telegramId);
+  const linked = await linkedAdvertiser(telegramId, true);
   if (!linked) return false;
   const wizard = await activeWizard(linked, telegramId);
   if (!wizard) return false;
@@ -565,6 +588,14 @@ async function showSubmission(
       );
       return;
     }
+    if (result.admin_test === true && typeof result.admin_test_campaign_id === "string") {
+      await sendTelegramMessage(
+        chatId,
+        `<b>✅ Isolated Post Ad test saved</b>\n\n<i>This test record is not a live campaign. It did not reserve funds, create a public task, or credit rewards.</i>\n\n<b>Test ID:</b> <code>${escapeHtml(result.admin_test_campaign_id)}</code>`,
+        { replyMarkup: telegramAdvertiserMenu("📊 Ads")?.replyMarkup },
+      );
+      return;
+    }
     await sendTelegramMessage(
       chatId,
       "<b>⚠️ Campaign was not submitted</b>\n\n<i>Review your campaign details and try again. No campaign or reservation was confirmed.</i>",
@@ -601,13 +632,13 @@ export async function handleTelegramPostAdWizardCallback(
     await sendTelegramMessage(chat.id, "This Post Ad button is invalid or expired.");
     return true;
   }
-  const linked = await linkedAdvertiser(callback.from.id);
+  const linked = await linkedAdvertiser(callback.from.id, true);
   if (!linked) {
     await sendTelegramMessage(chat.id, "Link an active FaucetX advertiser account before continuing.");
     return true;
   }
   const { data: row, error } = await linked.admin.from("telegram_advertiser_wizards")
-    .select("id,profile_id,telegram_user_id,step,draft,version,status,expires_at")
+    .select("id,profile_id,telegram_user_id,step,draft,version,status,expires_at,admin_test_mode,bot_admin_mode_snapshot")
     .eq("id", wizardId)
     .eq("profile_id", linked.profileId)
     .eq("telegram_user_id", callback.from.id)
@@ -619,6 +650,16 @@ export async function handleTelegramPostAdWizardCallback(
     return true;
   }
   const wizard = row as Wizard;
+  const currentAdminState = await telegramBotAdminState(callback.from.id);
+  if (
+    (Boolean(wizard.admin_test_mode) &&
+      (!currentAdminState.modeEnabled || !currentAdminState.testModeEnabled)) ||
+    (currentAdminState.modeEnabled && !currentAdminState.testModeEnabled) ||
+    (currentAdminState.testModeEnabled && !wizard.admin_test_mode)
+  ) {
+    await sendTelegramMessage(chat.id, "Bot Admin Mode or Test Mode changed. This Post Ad draft cannot continue.");
+    return true;
+  }
   if (action !== "submit" && (
     wizard.status !== "collecting" || wizard.version !== version ||
     new Date(row.expires_at as string).getTime() <= Date.now()
@@ -645,15 +686,15 @@ export async function handleTelegramPostAdWizardCallback(
       await sendTelegramMessage(chat.id, "Complete the campaign review before submitting.");
       return true;
     }
-    const { data: result, error: submitError } = await linked.admin.rpc(
-      "submit_telegram_post_ad_wizard",
-      {
+    const submitRpc = wizard.admin_test_mode
+      ? "submit_telegram_admin_post_test_campaign"
+      : "submit_telegram_post_ad_wizard";
+    const { data: result, error: submitError } = await linked.admin.rpc(submitRpc, {
         p_profile_id: linked.profileId,
         p_telegram_user_id: callback.from.id,
         p_wizard_id: wizard.id,
         p_expected_version: version,
-      },
-    );
+      });
     if (submitError || !isRecord(result)) {
       throw new Error("Unable to confirm Post Ad submission. Check My Ads before retrying.");
     }

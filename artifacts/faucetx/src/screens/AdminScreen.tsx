@@ -635,7 +635,7 @@ function EconomyTab() {
   function field(
     key: keyof PlatformSettings,
     label: string,
-    opts?: { step?: number; min?: number; max?: number; type?: 'toggle' | 'text' | 'url'; placeholder?: string }
+    opts?: { step?: number; min?: number; max?: number; type?: 'toggle' | 'text' | 'url'; placeholder?: string; disabled?: boolean }
   ) {
     if (!draft) return null;
     const val = draft[key];
@@ -644,8 +644,16 @@ function EconomyTab() {
         <div className="flex items-center justify-between py-2">
           <span className="text-sm font-medium text-white">{label}</span>
           <button
-            onClick={() => setDraft((d) => d ? { ...d, [key]: !val } : d)}
-            className={`w-12 h-6 rounded-full transition-all relative ${val ? 'bg-btn' : 'bg-white/10'}`}
+            type="button"
+            disabled={opts.disabled}
+            onClick={() => setDraft((d) => {
+              if (!d) return d;
+              if (key === 'bot_admin_mode' && d.bot_admin_mode) {
+                return { ...d, bot_admin_mode: false, bot_test_mode: false };
+              }
+              return { ...d, [key]: !val };
+            })}
+            className={`w-12 h-6 rounded-full transition-all relative disabled:cursor-not-allowed disabled:opacity-40 ${val ? 'bg-btn' : 'bg-white/10'}`}
           >
             <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${val ? 'left-6' : 'left-0.5'}`} />
           </button>
@@ -748,11 +756,17 @@ function EconomyTab() {
 
       <Section id="telegram-bot-admin-mode" title="Telegram Bot Administration" icon={Send}>
         <p className="text-xs leading-5 text-muted">
-          When enabled, the primary administrator receives admin privileges inside the Telegram bot and can test advertiser campaigns without advertising balance or minimum-budget restrictions. When disabled, the administrator's bot account behaves like a normal user.
+          Bot Admin Mode gives the verified primary Telegram administrator bot privileges. Test Mode separately routes campaign setup into isolated test records; it never creates live campaigns or changes balances.
         </p>
         {field('bot_admin_mode', 'Bot Admin Mode', { type: 'toggle' })}
+        {field('bot_test_mode', 'Test Mode', {
+          type: 'toggle',
+          disabled: !draft.bot_admin_mode,
+        })}
         <p className="text-xs text-muted">
-          Current state: <strong className="text-white">{draft.bot_admin_mode ? 'ON' : 'OFF'}</strong>
+          Bot Admin Mode: <strong className="text-white">{draft.bot_admin_mode ? 'ON' : 'OFF'}</strong>
+          {' · '}
+          Test Mode: <strong className="text-white">{draft.bot_test_mode ? 'ON' : 'OFF'}</strong>
         </p>
       </Section>
 
