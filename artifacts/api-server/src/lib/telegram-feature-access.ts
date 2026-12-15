@@ -35,6 +35,7 @@ export function telegramMaintenanceCallbackExempt(callbackData: string | undefin
     ["referral_refresh", "referral_dashboard", "referral_my", "referral_earnings"].includes(callbackData ?? "")
   ) return true;
   if (parseTelegramWalletDepositCallback(callbackData)) return true;
+  if (callbackData === "wallet_crypto_cancel" || /^wallet_crypto_(?:continue|new):[0-9a-f-]{36}$/i.test(callbackData ?? "")) return true;
   return parseTaskCallbackData(callbackData)?.action === "home";
 }
 

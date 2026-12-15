@@ -2,6 +2,14 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import { getAdminClient, verifyToken } from "../lib/supabaseAdmin.js";
 import { logger } from "../lib/logger.js";
 import QRCode from "qrcode";
+import {
+  isFinalSuccessfulNowPaymentsStatus,
+  isNowPaymentsPaymentId,
+  nowPaymentsPaymentMatchesDeposit,
+  sameUsdAmount,
+  verifyNowPaymentsIpnSignature,
+} from "../lib/nowpayments.js";
+import { processTelegramCryptoDepositNotifications } from "../lib/telegram-crypto-deposit-notifications.js";
 
 const router: IRouter = Router();
 
@@ -41,10 +49,6 @@ async function getMinAmountUsd(payCurrency: string, apiKey: string): Promise<num
   }
 }
 
-async function getIpnSecret(): Promise<string | null> {
-  return process.env["NOWPAYMENTS_IPN_SECRET"] || null;
-}
-
 async function getMinDepositUsd(): Promise<number> {
   const admin = getAdminClient();
   const { data } = await admin
@@ -54,34 +58,6 @@ async function getMinDepositUsd(): Promise<number> {
     .maybeSingle();
   return Number((data as any)?.min_deposit_usd ?? 5);
 }
-
-async function verifyIpnSignature(
-  rawBody: string,
-  signature: string | undefined,
-): Promise<boolean> {
-  const secret = await getIpnSecret();
-  if (!secret) return true; // verification disabled if no secret configured
-  if (!signature) return false;
-
-  const crypto = globalThis.crypto;
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(secret),
-    { name: "HMAC", hash: "SHA-512" },
-    false,
-    ["sign"],
-  );
-  const signed = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(rawBody),
-  );
-  const expected = Array.from(new Uint8Array(signed))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-  return signature === expected;
-}
-
 
 // ─── POST /api/advertiser/deposit ────────────────────────────────────────────
 
@@ -305,43 +281,141 @@ router.post("/advertiser/deposit", async (req: Request, res: Response) => {
 router.post("/advertiser/deposit-ipn", async (req: Request, res: Response) => {
   try {
     const body = req.body as Record<string, unknown>;
-    const rawBody = ((req as any).rawBody as string) || JSON.stringify(body);
-    const signature = req.headers["x-nowpayments-sig"] as string | undefined;
-
-    const valid = await verifyIpnSignature(rawBody, signature);
-    if (!valid) {
-      res.status(401).json({ error: "Invalid IPN signature" });
-      return;
-    }
-
-    const orderId = body.order_id as string | undefined;
-    const paymentStatus = body.payment_status as string | undefined;
-
-    if (!orderId) {
-      res.status(400).json({ error: "Missing order_id" });
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      res.status(400).json({ error: "Invalid IPN body" });
       return;
     }
 
     const admin = getAdminClient();
-    const { data: deposit } = await admin
+    const { data: settings, error: settingsError } = await admin
+      .from("platform_settings")
+      .select("nowpayments_api_key,nowpayments_ip_secret")
+      .eq("id", 1)
+      .maybeSingle();
+    if (settingsError || !settings) {
+      res.status(503).json({ error: "Payment verification configuration is unavailable" });
+      return;
+    }
+    const ipnSecret = process.env["NOWPAYMENTS_IPN_SECRET"] || settings.nowpayments_ip_secret;
+    if (typeof ipnSecret !== "string" || !ipnSecret) {
+      logger.error("NOWPayments IPN secret is missing; rejecting callback");
+      res.status(503).json({ error: "Payment verification is unavailable" });
+      return;
+    }
+    const signatureHeader = req.headers["x-nowpayments-sig"];
+    const signature = typeof signatureHeader === "string" ? signatureHeader : undefined;
+    if (!verifyNowPaymentsIpnSignature(body, signature, ipnSecret)) {
+      res.status(401).json({ error: "Invalid IPN signature" });
+      return;
+    }
+
+    const orderId = typeof body["order_id"] === "string" ? body["order_id"] : "";
+    const paymentStatus = typeof body["payment_status"] === "string" ? body["payment_status"] : "";
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(orderId)) {
+      res.status(400).json({ error: "Missing order_id" });
+      return;
+    }
+    const { data: deposit, error: depositError } = await admin
       .from("advertiser_deposits")
-      .select("*")
+      .select("id,amount_usd,payment_method,status,nowpayments_id,nowpayments_invoice_id,pay_currency,metadata")
       .eq("id", orderId)
       .maybeSingle();
-
+    if (depositError) throw Object.assign(new Error("Could not load deposit"), { status: 503 });
     if (!deposit) {
       res.status(404).json({ error: "Deposit not found" });
       return;
     }
+    if (deposit.payment_method !== "crypto") {
+      res.status(409).json({ error: "Deposit payment method does not match" });
+      return;
+    }
 
-    const depositRow = deposit as any;
+    const paymentId = body["payment_id"];
+    if (!isNowPaymentsPaymentId(paymentId)) {
+      res.status(400).json({ error: "Invalid NOWPayments payment ID" });
+      return;
+    }
+    const paymentIdText = String(paymentId);
+    if (deposit.nowpayments_id && deposit.nowpayments_id !== paymentIdText) {
+      res.status(409).json({ error: "NOWPayments payment ID does not match this deposit" });
+      return;
+    }
+    const invoiceId = body["invoice_id"];
+    if (
+      deposit.nowpayments_invoice_id &&
+      String(invoiceId ?? "") !== deposit.nowpayments_invoice_id
+    ) {
+      res.status(409).json({ error: "NOWPayments invoice ID does not match this deposit" });
+      return;
+    }
+    if (
+      !sameUsdAmount(body["price_amount"], deposit.amount_usd) ||
+      typeof body["price_currency"] !== "string" ||
+      body["price_currency"].toLowerCase() !== "usd"
+    ) {
+      res.status(409).json({ error: "NOWPayments amount or price currency does not match this deposit" });
+      return;
+    }
 
-    if (paymentStatus === "finished" || paymentStatus === "confirmed") {
+    const apiKey = process.env["NOWPAYMENTS_API_KEY"] || settings.nowpayments_api_key;
+    if (typeof apiKey !== "string" || !apiKey) {
+      res.status(503).json({ error: "Payment verification is unavailable" });
+      return;
+    }
+    const providerResponse = await fetch(
+      `${NOWPAYMENTS_API}/payment/${encodeURIComponent(paymentIdText)}`,
+      {
+        headers: { "x-api-key": apiKey },
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
+    const providerData: unknown = await providerResponse.json().catch(() => null);
+    if (
+      !providerResponse.ok ||
+      !providerData ||
+      typeof providerData !== "object" ||
+      Array.isArray(providerData)
+    ) {
+      logger.error({ status: providerResponse.status }, "NOWPayments authoritative status lookup failed");
+      res.status(503).json({ error: "Payment status verification is temporarily unavailable" });
+      return;
+    }
+    const provider = providerData as Record<string, unknown>;
+    if (!nowPaymentsPaymentMatchesDeposit(body, provider, {
+      paymentId: paymentIdText,
+      orderId,
+      amountUsd: deposit.amount_usd,
+      invoiceId: deposit.nowpayments_invoice_id,
+    })) {
+      logger.error({ deposit_id: orderId, payment_id: paymentIdText }, "NOWPayments status did not match deposit");
+      res.status(409).json({ error: "NOWPayments payment details do not match this deposit" });
+      return;
+    }
+    const metadata = deposit.metadata && typeof deposit.metadata === "object" && !Array.isArray(deposit.metadata)
+      ? deposit.metadata as Record<string, unknown>
+      : {};
+    const providerMetadata = {
+      ...body,
+      ...provider,
+      ...Object.fromEntries(
+        ["telegram_bot_deposit", "telegram_id", "source"].flatMap((key) =>
+          key in metadata ? [[key, metadata[key]]] : [],
+        ),
+      ),
+      payment_status: paymentStatus,
+      payment_id: paymentIdText,
+    };
+
+    if (isFinalSuccessfulNowPaymentsStatus(paymentStatus)) {
+      if (deposit.status === "confirmed") {
+        res.json({ success: true, message: "Already confirmed" });
+        return;
+      }
       const { data: creditResult, error: creditErr } = await admin.rpc(
         "credit_advertiser_deposit",
         {
-          p_deposit_id: depositRow.id,
-          p_metadata: body,
+          p_deposit_id: deposit.id,
+          p_metadata: providerMetadata,
         },
       );
       if (creditErr) throw creditErr;
@@ -361,29 +435,46 @@ router.post("/advertiser/deposit-ipn", async (req: Request, res: Response) => {
         throw error;
       }
 
-      if (result.already_processed) {
-        res.json({ success: true, message: "Already confirmed" });
+      const notificationResult = await processTelegramCryptoDepositNotifications();
+      if (notificationResult.retrying > 0) {
+        res.status(503).json({ success: true, notification: "queued_for_retry" });
         return;
       }
-
-      res.json({ success: true });
+      res.json({ success: true, ...(result.already_processed ? { message: "Already confirmed" } : {}) });
       return;
     }
 
-    if (paymentStatus === "failed" || paymentStatus === "expired") {
-      await admin
+    if (["failed", "expired", "refunded"].includes(paymentStatus)) {
+      const newStatus = paymentStatus === "expired" ? "expired" : paymentStatus;
+      const { error: updateError } = await admin
         .from("advertiser_deposits")
-        .update({ status: "failed", metadata: body })
-        .eq("id", depositRow.id);
-      res.json({ success: true, message: "Marked as failed" });
+        .update({
+          status: newStatus,
+          nowpayments_id: deposit.nowpayments_id ?? paymentIdText,
+          pay_currency: typeof provider["pay_currency"] === "string" ? provider["pay_currency"] : deposit.pay_currency,
+          metadata: providerMetadata,
+        })
+        .eq("id", deposit.id)
+        .eq("status", "pending");
+      if (updateError) throw Object.assign(new Error("Could not record provider payment status"), { status: 503 });
+      res.json({ success: true, message: `Marked as ${newStatus}` });
       return;
     }
 
-    await admin
+    const { error: metadataError } = await admin
       .from("advertiser_deposits")
-      .update({ metadata: body })
-      .eq("id", depositRow.id);
-    res.json({ success: true, message: "Updated" });
+      .update({
+        nowpayments_id: deposit.nowpayments_id ?? paymentIdText,
+        pay_currency: typeof provider["pay_currency"] === "string" ? provider["pay_currency"] : deposit.pay_currency,
+        metadata: providerMetadata,
+      })
+      .eq("id", deposit.id)
+      .eq("status", "pending");
+    if (metadataError) throw Object.assign(new Error("Could not record provider payment status"), { status: 503 });
+    res.json({
+      success: true,
+      message: paymentStatus === "partially_paid" ? "Partial payment recorded; no balance was credited" : "Payment is not final; no balance was credited",
+    });
   } catch (err) {
     handleError(res, err);
   }

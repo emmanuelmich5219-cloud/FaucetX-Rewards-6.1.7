@@ -27,6 +27,7 @@ import { AdminScreen } from './screens/AdminScreen';
 import { Coins, ShieldAlert } from 'lucide-react';
 import type { AppView } from './lib/types';
 import { AnimatePresence, motion } from 'framer-motion';
+import { CryptoDepositScreen } from './screens/CryptoDepositScreen';
 
 function AppContent() {
   const { profile, loading, settings, authError, isInTelegram } = useAuth();
@@ -47,6 +48,10 @@ function AppContent() {
     initTelegram();
   }, []);
 
+  const cryptoDepositPathMarker = '/ad-deposit/crypto-deposit/';
+  const cryptoDepositPathIndex = window.location.pathname.lastIndexOf(cryptoDepositPathMarker);
+  const isCryptoDepositPath = cryptoDepositPathIndex >= 0;
+
   if (loading) {
     return (
       <div className="min-h-screen min-h-[100dvh] flex items-center justify-center bg-ink">
@@ -63,6 +68,19 @@ function AppContent() {
         </motion.div>
       </div>
     );
+  }
+
+  if (isCryptoDepositPath) {
+    const rawReferenceId = window.location.pathname
+      .slice(cryptoDepositPathIndex + cryptoDepositPathMarker.length)
+      .replace(/\/+$/, '');
+    let referenceId = rawReferenceId;
+    try {
+      referenceId = decodeURIComponent(rawReferenceId);
+    } catch {
+      referenceId = '';
+    }
+    return <CryptoDepositScreen referenceId={referenceId} />;
   }
 
   if (!profile) {

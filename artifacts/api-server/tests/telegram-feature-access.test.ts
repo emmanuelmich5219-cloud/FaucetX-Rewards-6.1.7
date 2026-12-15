@@ -116,6 +116,9 @@ test("maintenance callbacks exempt only Balance, Referral, Deposit and task Home
     "wallet_deposit_card",
     "wallet_deposit_telegram_star",
     "wallet_deposit_ton_connect",
+    "wallet_crypto_cancel",
+    "wallet_crypto_continue:01234567-89ab-cdef-0123-456789abcdef",
+    "wallet_crypto_new:01234567-89ab-cdef-0123-456789abcdef",
     "t:01234567-89ab-cdef-0123-456789abcdef:1:home",
   ]) {
     assert.equal(telegramMaintenanceCallbackExempt(callback), true, callback);

@@ -527,6 +527,12 @@ export interface PlatformSettings {
   mining_boost_reward: number;
   nowpayments_enabled: boolean;
   min_deposit_usd: number;
+  bot_crypto_min_deposit_usd?: number;
+  bot_crypto_max_deposit_usd?: number;
+  bot_faucetpay_min_deposit_usd?: number;
+  bot_card_min_deposit_usd?: number;
+  bot_telegram_stars_min_deposit_usd?: number;
+  bot_ton_connect_min_deposit_usd?: number;
   platform_fee_percent: number;
   telegram_channel_global_cpc_usd: number;
   telegram_channel_user_reward_usd: number;

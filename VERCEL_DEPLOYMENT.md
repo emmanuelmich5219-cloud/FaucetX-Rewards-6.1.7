@@ -24,6 +24,7 @@ SUPABASE_SERVICE_ROLE_KEY=<Supabase service-role key>
 FAUCETX_INTERNAL_SERVICE_SECRET=<same random secret configured for telegram-channel-campaign>
 TELEGRAM_BOT_TOKEN=<Telegram bot token>
 TELEGRAM_WEBHOOK_SECRET=<random webhook secret>
+CRON_SECRET=<random secret used by Vercel Cron>
 PUBLIC_APP_URL=https://<your Mini App URL>
 MONETAG_POSTBACK_SECRET=<long random value>
 OFFERWALLME_PUBLIC_API_KEY=<Offerwall.me placement public API key>
@@ -122,6 +123,23 @@ creates the `set_task_verification_secrets` RPC.
 Banner uploads require `20260907100000_repair_task_banner_storage.sql`, which
 creates or repairs the public `task-banners` bucket and its authenticated upload
 policy.
+
+Telegram Bot Crypto deposits require
+`20261215100000_telegram_crypto_deposit_checkout.sql`. Apply it before enabling
+the flow. It adds Bot Deposit Methods settings, private amount-entry state and
+order ownership mappings, plus the notification outbox, while reusing
+`advertiser_deposits` and `credit_advertiser_deposit`. Configure `CRON_SECRET`
+for the Vercel notification retry schedule; Vercel Cron must run at least
+once per minute for the configured schedule. Notification retries never repeat
+the balance credit, though Telegram delivery can be duplicated if Telegram
+accepts a message and the worker loses the response before recording delivery.
+Keep `NOWPAYMENTS_API_KEY`,
+`NOWPAYMENTS_IPN_SECRET`, and `TELEGRAM_BOT_TOKEN` configured server-side, and
+set the existing `telegram_mini_app_url` to the HTTPS app URL. `PUBLIC_API_URL`
+may be set when the IPN endpoint is served from a different origin; otherwise
+the configured Mini App URL is used. Hosted-checkout navigation and return
+behavior must still be verified on the supported Telegram clients before
+claiming a consistent in-app experience.
 
 If the UI reports `new row violates row-level security policy`, the advertiser
 task policies have not been applied. If it reports `function

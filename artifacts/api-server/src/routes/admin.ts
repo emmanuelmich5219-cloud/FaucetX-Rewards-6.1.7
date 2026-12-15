@@ -5,6 +5,10 @@ import { sendTelegramMessage } from "../lib/telegram-bot.js";
 import { notifyWithdrawalApproved } from "../lib/withdrawal-notifications.js";
 import { validateTelegramChannelCampaignSettings } from "../lib/telegram-channel-campaign-settings.js";
 import { sanitizeAdminPlatformSettings } from "../lib/admin-platform-settings.js";
+import {
+  telegramBotDepositSettingKeys,
+  validateTelegramBotDepositSettings,
+} from "../lib/telegram-bot-deposit-settings.js";
 
 const router: IRouter = Router();
 
@@ -586,6 +590,21 @@ router.put("/admin/settings", async (req: Request, res: Response) => {
     const payload: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(req.body as Record<string, unknown>)) {
       if (!READONLY_FIELDS.has(k)) payload[k] = v;
+    }
+
+    if (telegramBotDepositSettingKeys.some((key) => key in payload)) {
+      const { data: current, error: settingsError } = await admin
+        .from("platform_settings")
+        .select("bot_crypto_min_deposit_usd,bot_crypto_max_deposit_usd,bot_faucetpay_min_deposit_usd,bot_card_min_deposit_usd,bot_telegram_stars_min_deposit_usd,bot_ton_connect_min_deposit_usd")
+        .eq("id", 1)
+        .single();
+      if (settingsError || !current) {
+        throw Object.assign(new Error("Could not load current Bot Deposit Methods settings"), { status: 500 });
+      }
+      const validationError = validateTelegramBotDepositSettings(payload, current);
+      if (validationError) {
+        throw Object.assign(new Error(validationError), { status: 400 });
+      }
     }
 
     const channelCampaignSettingKeys = [

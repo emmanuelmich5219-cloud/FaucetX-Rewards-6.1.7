@@ -160,7 +160,6 @@ test("deposit prompt has exactly five vertically stacked methods with unique cal
 
 test("each deposit callback gives an informational response only to a linked Telegram account", async () => {
   const expectedMethods = [
-    ["wallet_deposit_crypto", "Crypto"],
     ["wallet_deposit_faucetpay", "FaucetPay"],
     ["wallet_deposit_card", "💳 Card"],
     ["wallet_deposit_telegram_star", "⭐ Telegram Star"],
@@ -189,8 +188,12 @@ test("each deposit callback gives an informational response only to a linked Tel
       assert.ok(result.text.includes(label));
       assert.match(result.text, /being prepared and will be configured soon/);
     }
+    assert.deepEqual(
+      await telegramWalletDepositCallbackReply(7654321, "wallet_deposit_crypto", reader),
+      { handled: false },
+    );
   }
-  assert.equal(profileLookups, 5);
+  assert.equal(profileLookups, 4);
 });
 
 test("rejects unlinked users and unknown deposit callbacks without payment actions", async () => {
