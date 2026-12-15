@@ -66,7 +66,13 @@ export function telegramBotAdminMenu() {
 }
 
 export const telegramBotUserReplyKeyboard = {
-  keyboard: [["💰 Balance", "👥 Referral"], ["💸 Start Earning", "📊 Ads"], ["🏠 Home"]],
+  keyboard: [["💰 Balance", "👥 Referral"], ["🏦 Wallet"], ["💸 Start Earning", "📊 Ads"]],
+  resize_keyboard: true as const,
+  is_persistent: true as const,
+};
+
+export const telegramBotEarningReplyKeyboard = {
+  keyboard: [["📢 Join chats"], ["🤖 Message Bot"], ["📃 View Post"], ["🏠 Home"]],
   resize_keyboard: true as const,
   is_persistent: true as const,
 };

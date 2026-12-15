@@ -7,7 +7,12 @@ import {
 } from "./telegram-bot.js";
 import { getAdminClient } from "./supabaseAdmin.js";
 import { telegramInternalServiceOptions } from "./telegram-internal-service.js";
-import { telegramBotAdminState } from "./telegram-bot-admin-mode.js";
+import {
+  telegramBotAdminState,
+  telegramBotEarningReplyKeyboard,
+  telegramBotUserReplyKeyboard,
+} from "./telegram-bot-admin-mode.js";
+export { telegramBotEarningReplyKeyboard };
 import {
   eligibleTelegramTasks,
   escapeTelegramText,
@@ -80,16 +85,7 @@ type TelegramTaskCallback = {
   message?: TelegramTaskMessage;
 };
 
-const HOME_KEYBOARD = {
-  keyboard: [["💰 Balance", "👥 Referral"], ["💸 Start Earning", "📊 Ads"], ["🏠 Home"]],
-  resize_keyboard: true as const,
-  is_persistent: true as const,
-};
-export const telegramBotEarningReplyKeyboard = {
-  keyboard: [["📢 Join chats"], ["🤖 Message Bot"], ["📃 View Post"], ["🏠 Home"]],
-  resize_keyboard: true as const,
-  is_persistent: true as const,
-};
+const HOME_KEYBOARD = telegramBotUserReplyKeyboard;
 const REPORT_REASONS = [
   { code: "broken_link", label: "Broken link" },
   { code: "misleading_task", label: "Misleading task" },

@@ -1,3 +1,19 @@
+Review the existing Telegram Wallet implementation only. Do not rebuild or refactor it.
+
+Verify these two points:
+
+1. Identify the exact database setting/function used to convert Earned FCX and Promotional FCX into USD. Confirm it uses FaucetX's existing configured FCX-to-USD rate and is not hardcoded.
+2. Inspect how Advertising Balance is retrieved. Do not silently treat a missing advertiser account or failed database query as a confirmed $0.00 balance. Distinguish a valid zero balance from missing or failed data.
+
+Also confirm:
+- Total Assets = Earned FCX USD value + Promotional FCX USD value + Advertising Balance USD value.
+- Each balance belongs exclusively to the requesting Telegram user.
+- The five Deposit callbacks only return informational responses and cannot create or credit deposits.
+- Withdraw remains displayed but unimplemented.
+- 🏠 Home is removed only from the primary keyboard.
+
+Make only a necessary minimal correction if a real defect is found. Run focused tests and report exact findings. No production access, migrations, deployment, commit, or push.
+
 BEGIN;
 
 ALTER TABLE public.telegram_task_browse_sessions

@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { getAdminClient } from "./supabaseAdmin.ts";
 import { parseTaskCallbackData } from "./telegram-task-format.ts";
 import { telegramBotAdminState } from "./telegram-bot-admin-mode.ts";
+import { parseTelegramWalletDepositCallback } from "./telegram-wallet.ts";
 
 type AdminClient = SupabaseClient;
 
@@ -16,11 +17,13 @@ export type TelegramMaintenanceSurface = {
 };
 
 const maintenanceResponse =
-  "<b>🛠️ Earnings &amp; Ads are temporarily unavailable</b>\n\n<i>Balance, Referral and Home are still available. Please try again later.</i>";
+  "<b>🛠️ Earnings &amp; Ads are temporarily unavailable</b>\n\n<i>Balance, Referral, Wallet, Deposit, Withdraw and Home are still available. Please try again later.</i>";
 
 export function telegramMaintenanceMessageExempt(messageText: string): boolean {
   const text = messageText.trim();
-  if (["💰 Balance", "👥 Referral", "🏠 Home"].includes(text)) return true;
+  if (["💰 Balance", "👥 Referral", "🏦 Wallet", "📥 Deposit", "📤 Withdraw", "🏠 Home"].includes(text)) {
+    return true;
+  }
   const parts = text.split(/\s+/);
   const command = parts[0]?.toLowerCase().split("@")[0];
   return parts.length === 1 && ["/start", "/balance", "/referral"].includes(command ?? "");
@@ -31,6 +34,7 @@ export function telegramMaintenanceCallbackExempt(callbackData: string | undefin
     callbackData === "balance_refresh" ||
     ["referral_refresh", "referral_dashboard", "referral_my", "referral_earnings"].includes(callbackData ?? "")
   ) return true;
+  if (parseTelegramWalletDepositCallback(callbackData)) return true;
   return parseTaskCallbackData(callbackData)?.action === "home";
 }
 

@@ -76,8 +76,18 @@ test("ordinary users remain blocked when restricted commands or callbacks are se
   );
 });
 
-test("Balance, Referral, Home and safe start commands remain available", () => {
-  for (const text of ["💰 Balance", "👥 Referral", "🏠 Home", "/start", "/balance", "/referral"]) {
+test("Balance, Referral, Wallet, Deposit, Withdraw, Home and safe start commands remain available", () => {
+  for (const text of [
+    "💰 Balance",
+    "👥 Referral",
+    "🏦 Wallet",
+    "📥 Deposit",
+    "📤 Withdraw",
+    "🏠 Home",
+    "/start",
+    "/balance",
+    "/referral",
+  ]) {
     assert.equal(telegramMaintenanceMessageExempt(text), true, text);
   }
 });
@@ -94,13 +104,18 @@ test("ordinary Balance and Referral callback actions remain available in mainten
   );
 });
 
-test("maintenance callbacks exempt only Balance, Referral and task Home actions", () => {
+test("maintenance callbacks exempt only Balance, Referral, Deposit and task Home actions", () => {
   for (const callback of [
     "balance_refresh",
     "referral_refresh",
     "referral_dashboard",
     "referral_my",
     "referral_earnings",
+    "wallet_deposit_crypto",
+    "wallet_deposit_faucetpay",
+    "wallet_deposit_card",
+    "wallet_deposit_telegram_star",
+    "wallet_deposit_ton_connect",
     "t:01234567-89ab-cdef-0123-456789abcdef:1:home",
   ]) {
     assert.equal(telegramMaintenanceCallbackExempt(callback), true, callback);
@@ -111,6 +126,7 @@ test("maintenance callbacks exempt only Balance, Referral and task Home actions"
     "adw:01234567-89ab-cdef-0123-456789abcdef:1:verify",
     "adw:01234567-89ab-cdef-0123-456789abcdef:1:submit",
     "forged-admin",
+    "wallet_deposit_forged",
   ]) {
     assert.equal(telegramMaintenanceCallbackExempt(callback), false, callback);
   }

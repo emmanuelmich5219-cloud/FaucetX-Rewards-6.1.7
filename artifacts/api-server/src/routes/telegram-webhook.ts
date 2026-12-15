@@ -23,6 +23,15 @@ import {
   telegramBotUserReplyKeyboard,
 } from "../lib/telegram-bot-admin-mode.js";
 import {
+  loadTelegramWalletOverview,
+  telegramDepositInlineKeyboard,
+  telegramDepositPrompt,
+  telegramWalletDepositCallbackReply,
+  telegramWalletOverviewText,
+  telegramWalletReplyKeyboard,
+  type TelegramWalletReader,
+} from "../lib/telegram-wallet.js";
+import {
   newTelegramCampaignRequestId,
   safeTelegramCampaignDiagnosticLog,
   telegramCampaignDiagnostic,
@@ -309,6 +318,91 @@ async function balanceText(telegramId: number): Promise<string> {
     `⏳ Pending rewards: <b>${formatNumber(pending)} FCX</b>\n` +
     (boost === null ? "⚡ Mining boost: <b>Not active</b>\n" : `⚡ Mining boost: <b>${boost.toFixed(2)}x</b>\n`) +
     `🕒 Last updated: <b>${formatDate(profile.updated_at)}</b>`;
+}
+
+function telegramWalletReader(): TelegramWalletReader {
+  const client = supabase;
+  if (!client) throw new Error("Supabase server configuration is missing");
+  return {
+    async findProfileByTelegramId(telegramId) {
+      const { data, error } = await client
+        .from("profiles")
+        .select("id, earned_balance, promotional_balance")
+        .eq("telegram_id", telegramId)
+        .maybeSingle();
+      if (error) {
+        console.error("telegram_wallet_profile_query_failed", { code: error.code ?? null });
+        throw new Error("Unable to load Telegram wallet profile.");
+      }
+      if (!data) return null;
+      return {
+        id: data.id,
+        earned_balance: data.earned_balance,
+        promotional_balance: data.promotional_balance,
+      };
+    },
+    async readFcxUsdRate() {
+      const { data, error } = await client
+        .from("platform_settings")
+        .select("exchange_rate_fcx_usd")
+        .eq("id", 1)
+        .maybeSingle();
+      if (error) {
+        console.error("telegram_wallet_exchange_rate_query_failed", { code: error.code ?? null });
+        throw new Error("Unable to load the FCX conversion rate.");
+      }
+      return data?.exchange_rate_fcx_usd ?? null;
+    },
+    async readAdvertisingBalance(profileId) {
+      const { data, error } = await client
+        .from("advertisers")
+        .select("wallet_balance")
+        .eq("user_id", profileId)
+        .maybeSingle();
+      if (error) {
+        console.error("telegram_wallet_advertising_balance_query_failed", { code: error.code ?? null });
+        throw new Error("Unable to load advertising balance.");
+      }
+      if (!data) return null;
+      if (data.wallet_balance === null || data.wallet_balance === undefined) {
+        console.error("telegram_wallet_advertising_balance_missing", { profileId });
+        throw new Error("Advertising balance is missing.");
+      }
+      return data.wallet_balance;
+    },
+  };
+}
+
+async function showTelegramWallet(chatId: number, telegramId: number): Promise<void> {
+  let text: string;
+  try {
+    text = telegramWalletOverviewText(
+      await loadTelegramWalletOverview(telegramId, telegramWalletReader()),
+    );
+  } catch {
+    console.error("telegram_wallet_overview_unavailable", { telegramId });
+    text = "Your wallet is temporarily unavailable. Please try again later.";
+  }
+  await sendTelegramMessage(chatId, text, { replyMarkup: telegramWalletReplyKeyboard });
+}
+
+async function sendTelegramWalletDepositCallback(
+  chatId: number,
+  telegramId: number,
+  callbackData: string,
+): Promise<void> {
+  let response: Awaited<ReturnType<typeof telegramWalletDepositCallbackReply>>;
+  try {
+    response = await telegramWalletDepositCallbackReply(
+      telegramId,
+      callbackData,
+      telegramWalletReader(),
+    );
+  } catch {
+    console.error("telegram_wallet_deposit_callback_unavailable", { telegramId });
+    response = { handled: true, text: "This deposit option is temporarily unavailable. Please try again later." };
+  }
+  if (response.handled) await sendTelegramMessage(chatId, response.text);
 }
 
 async function showBalance(chatId: number, telegramId: number, messageId?: number): Promise<void> {
@@ -645,6 +739,19 @@ router.post("/telegram/webhook", async (req, res) => {
         res.json({ ok: true });
         return;
       }
+      if (
+        callback.data?.startsWith("wallet_deposit_") &&
+        callback.message &&
+        isPrivateCallback(callback)
+      ) {
+        await sendTelegramWalletDepositCallback(
+          callback.message.chat.id,
+          callback.from.id,
+          callback.data,
+        );
+        res.json({ ok: true });
+        return;
+      }
       if (await handleTelegramPostAdCallback(callback)) {
         res.json({ ok: true });
         return;
@@ -725,6 +832,27 @@ router.post("/telegram/webhook", async (req, res) => {
         { messageText: messageText ?? "" },
       )
     ) {
+      res.json({ ok: true });
+      return;
+    }
+    if (messageText === "🏦 Wallet") {
+      await showTelegramWallet(message.chat.id, message.from!.id);
+      res.json({ ok: true });
+      return;
+    }
+    if (messageText === "📥 Deposit") {
+      await sendTelegramMessage(message.chat.id, telegramDepositPrompt, {
+        replyMarkup: telegramDepositInlineKeyboard(),
+      });
+      res.json({ ok: true });
+      return;
+    }
+    if (messageText === "📤 Withdraw") {
+      await sendTelegramMessage(
+        message.chat.id,
+        "Withdrawals are not available in the Telegram wallet conversation yet.",
+        { replyMarkup: telegramWalletReplyKeyboard },
+      );
       res.json({ ok: true });
       return;
     }
