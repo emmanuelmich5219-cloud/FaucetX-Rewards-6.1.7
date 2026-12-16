@@ -30,6 +30,40 @@ export type TelegramCryptoDepositConfigurationCheck = {
   mini_app_url: string | null;
 };
 
+export type TelegramCryptoDepositConfigurationFailure =
+  Exclude<TelegramCryptoDepositConfigurationCheck["failure_reason"], null>;
+
+export function telegramCryptoDepositConfigurationMessage(
+  reason: TelegramCryptoDepositConfigurationFailure,
+): string {
+  switch (reason) {
+    case "crypto_deposits_disabled":
+      return "Crypto deposits are currently disabled. Please contact FaucetX support.";
+    case "nowpayments_disabled":
+      return "Crypto deposits are unavailable because NOWPayments is disabled in platform settings. Please contact FaucetX support.";
+    case "api_key_missing":
+    case "ipn_secret_missing":
+      return "Crypto deposits are unavailable because payment configuration is incomplete. Please contact FaucetX support.";
+    case "mini_app_url_missing":
+    case "mini_app_url_invalid":
+      return "Crypto deposits are unavailable because the deposit page is not configured correctly. Please contact FaucetX support.";
+    case "supabase_unavailable":
+    case "platform_settings_query_failed":
+    case "platform_settings_missing":
+      return "Crypto deposits are temporarily unavailable because the deposit service could not load its configuration. Please try again later.";
+  }
+}
+
+export class TelegramCryptoDepositConfigurationError extends Error {
+  readonly failureReason: TelegramCryptoDepositConfigurationFailure;
+
+  constructor(failureReason: TelegramCryptoDepositConfigurationFailure) {
+    super(telegramCryptoDepositConfigurationMessage(failureReason));
+    this.name = "TelegramCryptoDepositConfigurationError";
+    this.failureReason = failureReason;
+  }
+}
+
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

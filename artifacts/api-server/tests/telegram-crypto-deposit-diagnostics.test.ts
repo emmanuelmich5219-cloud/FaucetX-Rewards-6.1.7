@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   checkTelegramCryptoDepositConfiguration,
   safeTelegramCryptoDiagnosticMessage,
+  telegramCryptoDepositConfigurationMessage,
   telegramCryptoDepositRpcDiagnostics,
 } from "../src/lib/telegram-crypto-deposit-diagnostics.ts";
 
@@ -38,6 +39,21 @@ test("Crypto diagnostics identify disabled switches, absent credentials, and inv
   assert.equal(check({ ipnSecretOverride: undefined }).failure_reason, "ipn_secret_missing");
   assert.equal(check({ settings: { ...configuredSettings, telegram_mini_app_url: null } }).failure_reason, "mini_app_url_missing");
   assert.equal(check({ settings: { ...configuredSettings, telegram_mini_app_url: "http://insecure.example" } }).failure_reason, "mini_app_url_invalid");
+});
+
+test("Telegram receives a specific safe explanation for disabled or incomplete configuration", () => {
+  assert.match(
+    telegramCryptoDepositConfigurationMessage("nowpayments_disabled"),
+    /NOWPayments is disabled in platform settings/,
+  );
+  assert.match(
+    telegramCryptoDepositConfigurationMessage("api_key_missing"),
+    /payment configuration is incomplete/,
+  );
+  assert.match(
+    telegramCryptoDepositConfigurationMessage("ipn_secret_missing"),
+    /payment configuration is incomplete/,
+  );
 });
 
 test("valid Crypto configuration exposes status flags but never credential values", () => {

@@ -42,6 +42,8 @@ import {
 import {
   checkTelegramCryptoDepositConfiguration,
   safeTelegramCryptoDiagnosticMessage,
+  TelegramCryptoDepositConfigurationError,
+  telegramCryptoDepositConfigurationMessage,
   telegramCryptoDepositRpcDiagnostics,
 } from "../lib/telegram-crypto-deposit-diagnostics.js";
 import {
@@ -428,7 +430,9 @@ async function sendTelegramWalletDepositCallback(
       );
       if (!await sendTelegramMessage(
         chatId,
-        "Crypto deposits are temporarily unavailable. Please try again later.",
+        error instanceof TelegramCryptoDepositConfigurationError
+          ? error.message
+          : "Crypto deposits could not be started because the deposit service is unavailable. Please try again later.",
       )) throw new Error("Could not send Crypto deposit availability message to Telegram");
     }
     return;
@@ -512,7 +516,9 @@ async function diagnoseTelegramCryptoDepositConfiguration(requireCryptoEnabled =
 async function configuredCryptoDepositSettings(requireCryptoEnabled = true) {
   const check = await diagnoseTelegramCryptoDepositConfiguration(requireCryptoEnabled);
   if (check.failure_reason || !check.mini_app_url) {
-    throw new Error("Crypto deposits are temporarily unavailable. Please try again later.");
+    throw new TelegramCryptoDepositConfigurationError(
+      check.failure_reason ?? "mini_app_url_invalid",
+    );
   }
   return { miniAppUrl: check.mini_app_url };
 }
@@ -561,14 +567,17 @@ async function startTelegramCryptoDeposit(chatId: number, telegramId: number): P
       { stage: "telegram_crypto_deposit_entry", rpc_function: rpcFunction, ...diagnostics },
       "Telegram Crypto deposit amount session was not started",
     );
+    let configurationCheck: Awaited<ReturnType<typeof diagnoseTelegramCryptoDepositConfiguration>> | null = null;
     if (result["code"] === "provider_disabled") {
-      await diagnoseTelegramCryptoDepositConfiguration();
+      configurationCheck = await diagnoseTelegramCryptoDepositConfiguration();
     }
     const text = result["code"] === "profile_not_found"
       ? "Link your Telegram account to FaucetX before making an advertising deposit."
       : result["code"] === "advertiser_unavailable"
         ? "An active advertiser account is required to receive Advertising Balance funds."
-        : "Crypto deposits are temporarily unavailable. Please try again later.";
+        : result["code"] === "provider_disabled" && configurationCheck?.failure_reason
+          ? telegramCryptoDepositConfigurationMessage(configurationCheck.failure_reason)
+          : "Crypto deposits could not be started because the payment service is not ready. Please contact FaucetX support.";
     if (!await sendTelegramMessage(chatId, text)) {
       throw new Error("Could not send Crypto deposit response to Telegram");
     }
@@ -758,7 +767,7 @@ async function handleTelegramCryptoDepositAmount(
 
   try {
     await configuredCryptoDepositSettings();
-  } catch {
+  } catch (error) {
     const { error: cancelError } = await supabase.rpc(
       "cancel_telegram_crypto_deposit_amount_session",
       { p_telegram_id: telegramId },
@@ -769,7 +778,10 @@ async function handleTelegramCryptoDepositAmount(
         "Could not cancel disabled Crypto deposit amount session",
       );
     }
-    if (!await sendTelegramMessage(chatId, "Crypto deposits are temporarily unavailable. Please try again later.")) {
+    const message = error instanceof TelegramCryptoDepositConfigurationError
+      ? error.message
+      : "Crypto deposits could not be started because the payment service is not ready. Please contact FaucetX support.";
+    if (!await sendTelegramMessage(chatId, message)) {
       throw new Error("Could not send Crypto deposit availability message to Telegram");
     }
     return true;
