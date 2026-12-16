@@ -1017,14 +1017,14 @@ function EconomyTab() {
 
       <Section id="bot-deposit-methods" title="Bot Deposit Methods" icon={Coins}>
         <p className="text-xs leading-5 text-muted">
-          These minimums apply only to deposits started in the Telegram Bot Wallet. The existing Mini App deposit minimum is unchanged. Crypto orders are capped server-side; the other payment methods are not yet enabled for processing.
+          Crypto settings apply only to deposits started in the Telegram Bot Wallet. The existing Mini App deposit minimum is unchanged. Crypto also requires the platform NOWPayments integration to be enabled and configured.
         </p>
+        {field('bot_crypto_enabled', 'Crypto Deposits Enabled', { type: 'toggle' })}
         {field('bot_crypto_min_deposit_usd', 'Crypto Minimum (USD)', { step: 0.01, min: 0.01 })}
         {field('bot_crypto_max_deposit_usd', 'Crypto Maximum (USD)', { step: 0.01, min: 0.01 })}
-        {field('bot_faucetpay_min_deposit_usd', 'FaucetPay Minimum (USD)', { step: 0.01, min: 0.01 })}
-        {field('bot_card_min_deposit_usd', 'Card Minimum (USD)', { step: 0.01, min: 0.01 })}
-        {field('bot_telegram_stars_min_deposit_usd', 'Telegram Stars Minimum (USD)', { step: 0.01, min: 0.01 })}
-        {field('bot_ton_connect_min_deposit_usd', 'TON Connect Minimum (USD)', { step: 0.01, min: 0.01 })}
+        <p className="text-xs leading-5 text-muted">
+          FaucetPay, Card, Telegram Stars and TON Connect remain unavailable until their payment integrations are implemented.
+        </p>
       </Section>
 
       <button

@@ -121,11 +121,17 @@ export async function telegramWalletDepositCallbackReply(
   telegramId: number,
   callbackData: string | undefined,
   reader: TelegramWalletReader,
-): Promise<{ handled: false } | { handled: true; text: string }> {
+): Promise<
+  | { handled: false }
+  | { handled: true; text: string }
+  | { handled: true; action: "start_crypto_deposit" }
+> {
   if (!callbackData?.startsWith("wallet_deposit_")) return { handled: false };
   const method = parseTelegramWalletDepositCallback(callbackData);
   if (!method) return { handled: true, text: "This deposit option is unavailable. Please open Deposit again." };
-  if (method === "wallet_deposit_crypto") return { handled: false };
+  if (method === "wallet_deposit_crypto") {
+    return { handled: true, action: "start_crypto_deposit" };
+  }
   if (!await reader.findProfileByTelegramId(telegramId)) {
     return { handled: true, text: "Link your Telegram account to FaucetX before using deposit options." };
   }

@@ -399,7 +399,19 @@ async function sendTelegramWalletDepositCallback(
   telegramId: number,
   callbackData: string,
 ): Promise<void> {
-  if (callbackData === "wallet_deposit_crypto") {
+  let response: Awaited<ReturnType<typeof telegramWalletDepositCallbackReply>>;
+  try {
+    response = await telegramWalletDepositCallbackReply(
+      telegramId,
+      callbackData,
+      telegramWalletReader(),
+    );
+  } catch {
+    console.error("telegram_wallet_deposit_callback_unavailable", { telegramId });
+    response = { handled: true, text: "This deposit option is temporarily unavailable. Please try again later." };
+  }
+  if (!response.handled) return;
+  if ("action" in response && response.action === "start_crypto_deposit") {
     try {
       await startTelegramCryptoDeposit(chatId, telegramId);
     } catch (error) {
@@ -414,38 +426,28 @@ async function sendTelegramWalletDepositCallback(
     }
     return;
   }
-  let response: Awaited<ReturnType<typeof telegramWalletDepositCallbackReply>>;
-  try {
-    response = await telegramWalletDepositCallbackReply(
-      telegramId,
-      callbackData,
-      telegramWalletReader(),
-    );
-  } catch {
-    console.error("telegram_wallet_deposit_callback_unavailable", { telegramId });
-    response = { handled: true, text: "This deposit option is temporarily unavailable. Please try again later." };
-  }
-  if (response.handled) await sendTelegramMessage(chatId, response.text);
+  if ("text" in response) await sendTelegramMessage(chatId, response.text);
 }
 
 function telegramCryptoAmountPrompt(minimum: number, maximum: number): string {
-  return "💰 <b>Enter Your Crypto Deposit Amount</b>\n\n" +
-    "Enter the amount you want to add to your FaucetX Advertising Balance in USD.\n\n" +
+  return "💵 Enter the amount you want to deposit (USD):\n\n" +
+    "Add funds to your FaucetX Advertising Balance.\n\n" +
     `Minimum Crypto deposit: <b>$${minimum.toFixed(2)}</b>\n` +
     `Maximum Crypto deposit: <b>$${maximum.toFixed(2)}</b>\n\n` +
     "<i>Example: 1, 5, 10, 20 or 50.</i>";
 }
 
-async function configuredCryptoDepositSettings() {
+async function configuredCryptoDepositSettings(requireCryptoEnabled = true) {
   if (!supabase) throw new Error("Supabase server configuration is unavailable");
   const { data, error } = await supabase
     .from("platform_settings")
-    .select("nowpayments_enabled,nowpayments_api_key,nowpayments_ip_secret,telegram_mini_app_url")
+    .select("bot_crypto_enabled,nowpayments_enabled,nowpayments_api_key,nowpayments_ip_secret,telegram_mini_app_url")
     .eq("id", 1)
     .maybeSingle();
   if (error) throw new Error("Unable to load Crypto deposit settings");
   if (
     !data ||
+    (requireCryptoEnabled && data.bot_crypto_enabled !== true) ||
     data.nowpayments_enabled !== true ||
     !(process.env["NOWPAYMENTS_API_KEY"] || data.nowpayments_api_key) ||
     !(process.env["NOWPAYMENTS_IPN_SECRET"] || data.nowpayments_ip_secret)
@@ -471,7 +473,7 @@ async function sendTelegramCryptoInvoiceMessage(
   chatId: number,
   depositId: string,
 ): Promise<void> {
-  const { miniAppUrl } = await configuredCryptoDepositSettings();
+  const { miniAppUrl } = await configuredCryptoDepositSettings(false);
   const sent = await sendTelegramMessage(
     chatId,
     telegramCryptoInvoiceMessage(depositId),
@@ -482,7 +484,6 @@ async function sendTelegramCryptoInvoiceMessage(
 
 async function startTelegramCryptoDeposit(chatId: number, telegramId: number): Promise<void> {
   if (!supabase) throw new Error("Supabase server configuration is unavailable");
-  await configuredCryptoDepositSettings();
   const { data, error } = await supabase.rpc("begin_telegram_crypto_deposit_amount_session", {
     p_telegram_id: telegramId,
   });
@@ -519,6 +520,21 @@ async function startTelegramCryptoDeposit(chatId: number, telegramId: number): P
     !Number.isFinite(maximum) || maximum < minimum
   ) {
     throw new Error("Crypto deposit amount settings are invalid");
+  }
+  try {
+    await configuredCryptoDepositSettings();
+  } catch (error) {
+    const { error: cancelError } = await supabase.rpc(
+      "cancel_telegram_crypto_deposit_amount_session",
+      { p_telegram_id: telegramId },
+    );
+    if (cancelError) {
+      logger.error(
+        { telegram_id: telegramId, code: cancelError.code },
+        "Could not cancel unavailable Crypto deposit amount session",
+      );
+    }
+    throw error;
   }
   if (!await sendTelegramMessage(
     chatId,
@@ -637,8 +653,6 @@ async function handleTelegramCryptoDepositAmount(
     }
     return true;
   }
-  if (!/^[+-]?(?:\d|\.)/.test(messageText)) return false;
-
   const minimum = Number(session["minimum_usd"]);
   const maximum = Number(session["maximum_usd"]);
   const amount = parseTelegramCryptoDepositAmount(messageText, minimum, maximum);
@@ -656,6 +670,16 @@ async function handleTelegramCryptoDepositAmount(
   try {
     await configuredCryptoDepositSettings();
   } catch {
+    const { error: cancelError } = await supabase.rpc(
+      "cancel_telegram_crypto_deposit_amount_session",
+      { p_telegram_id: telegramId },
+    );
+    if (cancelError) {
+      logger.error(
+        { telegram_id: telegramId, code: cancelError.code },
+        "Could not cancel disabled Crypto deposit amount session",
+      );
+    }
     if (!await sendTelegramMessage(chatId, "Crypto deposits are temporarily unavailable. Please try again later.")) {
       throw new Error("Could not send Crypto deposit availability message to Telegram");
     }

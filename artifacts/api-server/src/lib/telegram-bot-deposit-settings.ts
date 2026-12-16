@@ -1,4 +1,5 @@
 export const telegramBotDepositSettingKeys = [
+  "bot_crypto_enabled",
   "bot_crypto_min_deposit_usd",
   "bot_crypto_max_deposit_usd",
   "bot_faucetpay_min_deposit_usd",
@@ -17,6 +18,10 @@ export function validateTelegramBotDepositSettings(
   for (const key of telegramBotDepositSettingKeys) {
     if (!(key in payload)) continue;
     const value = payload[key];
+    if (key === "bot_crypto_enabled") {
+      if (typeof value !== "boolean") return "bot_crypto_enabled must be a boolean";
+      continue;
+    }
     if (
       typeof value !== "number" ||
       !Number.isFinite(value) ||

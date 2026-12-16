@@ -527,6 +527,7 @@ export interface PlatformSettings {
   mining_boost_reward: number;
   nowpayments_enabled: boolean;
   min_deposit_usd: number;
+  bot_crypto_enabled?: boolean;
   bot_crypto_min_deposit_usd?: number;
   bot_crypto_max_deposit_usd?: number;
   bot_faucetpay_min_deposit_usd?: number;

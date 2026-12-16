@@ -95,7 +95,7 @@ async function loadNowPaymentsConfiguration() {
   const admin = getAdminClient();
   const { data, error } = await admin
     .from("platform_settings")
-    .select("nowpayments_enabled,nowpayments_api_key,nowpayments_ip_secret,telegram_mini_app_url")
+    .select("bot_crypto_enabled,nowpayments_enabled,nowpayments_api_key,nowpayments_ip_secret,telegram_mini_app_url")
     .eq("id", 1)
     .maybeSingle();
   if (error || !data) {
@@ -121,7 +121,13 @@ async function loadNowPaymentsConfiguration() {
   if (miniAppUrl.protocol !== "https:" || miniAppUrl.username || miniAppUrl.password) {
     throw Object.assign(new Error("Telegram Mini App URL must use HTTPS"), { status: 503 });
   }
-  return { admin, apiKey, ipnSecret, miniAppUrl: miniAppUrl.toString() };
+  return {
+    admin,
+    apiKey,
+    ipnSecret,
+    miniAppUrl: miniAppUrl.toString(),
+    botCryptoEnabled: data.bot_crypto_enabled === true,
+  };
 }
 
 router.get("/ad-deposit/crypto-deposit/:referenceId", async (req: Request, res: Response) => {
@@ -289,8 +295,12 @@ router.post("/ad-deposit/crypto-deposit/:referenceId/invoice", async (req: Reque
     const auth = await authenticateTelegramMiniApp(req);
     userId = auth.userId;
     referenceId = String(req.params.referenceId);
-    await ownedDeposit(userId, referenceId);
+    const { deposit } = await ownedDeposit(userId, referenceId);
     const configuration = await loadNowPaymentsConfiguration();
+    const hasExistingInvoice = Boolean(deposit.payment_url && deposit.nowpayments_invoice_id);
+    if (!configuration.botCryptoEnabled && !hasExistingInvoice) {
+      throw Object.assign(new Error("Crypto deposits are temporarily unavailable"), { status: 503 });
+    }
     admin = configuration.admin;
     const { data, error } = await admin.rpc("claim_telegram_crypto_deposit_invoice", {
       p_user_id: userId,

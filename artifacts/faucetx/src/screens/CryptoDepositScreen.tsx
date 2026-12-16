@@ -79,6 +79,7 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
   const [editing, setEditing] = useState(false);
   const [amountInput, setAmountInput] = useState('');
   const [copied, setCopied] = useState(false);
+  const [checkoutFallbackUrl, setCheckoutFallbackUrl] = useState<string | null>(null);
 
   const loadDeposit = useCallback(async () => {
     if (!session?.access_token) return;
@@ -204,6 +205,7 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
     if (!session?.access_token) return;
     setBusy(true);
     setError(null);
+    let fallbackTimer: number | undefined;
     try {
       const response = await fetch(apiUrl(`/api/ad-deposit/crypto-deposit/${encodeURIComponent(referenceId)}/invoice`), {
         method: 'POST',
@@ -216,11 +218,23 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
         invoiceUrl.protocol !== 'https:' ||
         !(invoiceUrl.hostname === 'nowpayments.io' || invoiceUrl.hostname.endsWith('.nowpayments.io'))
       ) throw new Error('The hosted invoice URL is not a trusted NOWPayments address.');
+      setCheckoutFallbackUrl(null);
+      fallbackTimer = window.setTimeout(() => {
+        setCheckoutFallbackUrl(invoiceUrl.toString());
+        setBusy(false);
+      }, 2500);
       window.location.assign(invoiceUrl.toString());
     } catch (confirmError) {
+      if (fallbackTimer !== undefined) window.clearTimeout(fallbackTimer);
       setError(confirmError instanceof Error ? confirmError.message : 'Could not open the payment invoice.');
       setBusy(false);
     }
+  }
+
+  function openCheckoutExternally() {
+    if (!checkoutFallbackUrl) return;
+    if (tg?.openLink) tg.openLink(checkoutFallbackUrl);
+    else window.open(checkoutFallbackUrl, '_blank', 'noopener,noreferrer');
   }
 
   async function copyReference() {
@@ -283,7 +297,7 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
               <CheckCircle2 className="h-9 w-9 text-emerald-300" />
             </div>
             <h2 className="text-2xl font-extrabold">Deposit Successful!</h2>
-            <p className="mt-2 text-sm leading-6 text-violet-100/65">Your advertising funds have been credited successfully.</p>
+            <p className="mt-2 text-sm leading-6 text-violet-100/65">Your advertising balance has been credited successfully.</p>
             <div className="mt-7 space-y-3 rounded-2xl border border-white/8 bg-black/15 p-4 text-left">
               <Detail label="Order ID" value={deposit.id} />
               <Detail label="Amount Credited" value={`${money(deposit.amount_usd)} USD`} />
@@ -336,7 +350,7 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
               )}
               <div className="space-y-3 border-t border-white/8 pt-4">
                 <Detail label="Order ID" value={shortened(deposit.id)} action={<button type="button" onClick={() => void copyReference()} className="rounded-lg p-1.5 text-violet-100/55" aria-label="Copy order ID">{copied ? <Check className="h-4 w-4 text-emerald-300" /> : <Copy className="h-4 w-4" />}</button>} />
-                <Detail label="Payment Method" value="Cryptocurrency" />
+                <Detail label="Payment Method" value="Crypto / NOWPayments" />
                 <Detail label="Payment Status" value={isFailed ? deposit.status : isPartial ? 'Partially paid · Not credited' : deposit.provider_status ?? 'Awaiting confirmation'} success={false} />
               </div>
             </section>
@@ -393,8 +407,21 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
                   {busy ? 'Preparing secure checkout…' : deposit.has_invoice ? 'Continue to Payment' : 'Confirm Deposit'}
                 </button>
                 <p className="mt-3 text-center text-[11px] leading-5 text-violet-100/40">
-                  FaucetX opens the official NOWPayments invoice with full-page navigation. Telegram client behavior can vary; if the checkout leaves this Mini App, return to the bot and reopen this order. Your balance updates only after verified settlement.
+                  The official NOWPayments checkout opens full-screen in this Telegram WebView. Your balance updates only after server-side payment verification.
                 </p>
+                {checkoutFallbackUrl && (
+                  <div className="mt-4 rounded-2xl border border-amber-300/15 bg-amber-400/5 p-4">
+                    <p className="text-sm font-semibold text-amber-100">The Telegram WebView did not open the checkout.</p>
+                    <p className="mt-1 text-xs leading-5 text-amber-100/65">You can open the verified NOWPayments checkout externally, or try Confirm Deposit again.</p>
+                    <button
+                      type="button"
+                      onClick={openCheckoutExternally}
+                      className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-amber-200/20 bg-amber-200/10 px-4 py-3 text-sm font-bold text-amber-50"
+                    >
+                      Open checkout externally <ExternalLink className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
               </>
             )}
 

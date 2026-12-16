@@ -5,6 +5,7 @@ import {
   parseTelegramCryptoDepositAmount,
   telegramCryptoInvoiceKeyboard,
   telegramCryptoPendingKeyboard,
+  telegramCryptoPendingMessage,
 } from "../src/lib/telegram-crypto-deposit.ts";
 import { verifyTelegramWebAppInitData } from "../src/lib/telegram-web-app-auth.ts";
 import {
@@ -19,6 +20,9 @@ test("Telegram crypto amount validation enforces format, minimum, maximum, and p
   assert.equal(parseTelegramCryptoDepositAmount("1", 1, 10_000), 1);
   assert.equal(parseTelegramCryptoDepositAmount("10000.00", 1, 10_000), 10_000);
   assert.equal(parseTelegramCryptoDepositAmount("0.99", 1, 10_000), null);
+  assert.equal(parseTelegramCryptoDepositAmount("0", 1, 10_000), null);
+  assert.equal(parseTelegramCryptoDepositAmount("not-a-number", 1, 10_000), null);
+  assert.equal(parseTelegramCryptoDepositAmount("", 1, 10_000), null);
   assert.equal(parseTelegramCryptoDepositAmount("10000.01", 1, 10_000), null);
   assert.equal(parseTelegramCryptoDepositAmount("1.001", 1, 10_000), null);
   assert.equal(parseTelegramCryptoDepositAmount("-1", 1, 10_000), null);
@@ -31,6 +35,8 @@ test("Telegram crypto keyboards preserve order references and use the configured
     `wallet_crypto_continue:${reference}`,
     `wallet_crypto_new:${reference}`,
   ]);
+  assert.match(telegramCryptoPendingMessage(reference), /Pending Deposit Order/);
+  assert.match(telegramCryptoPendingMessage(reference), /saved deposit progress or Start a New/);
   const invoice = telegramCryptoInvoiceKeyboard("https://faucetx.example/app/", reference);
   const url = invoice.inline_keyboard[0][0].web_app.url;
   assert.equal(new URL(url).origin, "https://faucetx.example");

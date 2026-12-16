@@ -14,21 +14,13 @@ function escapeHtml(value: string): string {
 function notificationMessage(payload: JsonRecord, depositId: string): string {
   const amount = Number(payload["amount_usd"]);
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Deposit notification amount is invalid");
-  const currency = typeof payload["pay_currency"] === "string"
-    ? escapeHtml(payload["pay_currency"].toUpperCase())
-    : "Cryptocurrency";
   const hash = typeof payload["payin_hash"] === "string" && payload["payin_hash"].trim()
-    ? `\n- Payment Hash: <code>${escapeHtml(payload["payin_hash"])}</code>`
+    ? `\nPayment Hash: <code>${escapeHtml(payload["payin_hash"])}</code>`
     : "";
-  return "✅ <b>We've Received Your Deposit!</b>\n\n" +
-    `Your advertising deposit of <b>$${amount.toFixed(2)} USD</b> has been successfully credited to your FaucetX Advertising Balance.\n\n` +
-    "<b>Deposit Details</b>\n\n" +
-    `- Order ID: <code>${escapeHtml(depositId)}</code>\n` +
-    `- Amount Credited: <b>$${amount.toFixed(2)} USD</b>\n` +
-    "- Payment Method: Crypto\n" +
-    `- Payment Currency: ${currency}${hash}\n` +
-    "- Status: <b>Successful</b>\n\n" +
-    "You can now use this balance to fund your advertising campaigns on FaucetX Rewards.";
+  return "✅ <b>We've received your deposit.</b>\n\n" +
+    `<b>$${amount.toFixed(2)} USD</b> has been credited to your advertising balance.\n\n` +
+    `Order ID: <code>${escapeHtml(depositId)}</code>${hash}\n\n` +
+    "You can now use this balance to create your advertising campaigns.";
 }
 
 export async function processTelegramCryptoDepositNotifications(): Promise<{

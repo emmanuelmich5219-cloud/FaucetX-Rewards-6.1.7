@@ -53,7 +53,7 @@ export function telegramCryptoInvoiceMessage(depositId: string): string {
 }
 
 export function telegramCryptoPendingMessage(depositId: string): string {
-  return "<b>You Have a Pending Crypto Deposit</b>\n\n" +
+  return "<b>You have a Pending Deposit Order</b>\n\n" +
     `Order ID: <code>${depositId}</code>\n\n` +
-    "<i>Continue your previous deposit or start a new deposit order.</i>";
+    "<i>Click Continue to resume your saved deposit progress or Start a New to refresh.</i>";
 }

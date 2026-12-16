@@ -158,7 +158,7 @@ test("deposit prompt has exactly five vertically stacked methods with unique cal
   );
 });
 
-test("each deposit callback gives an informational response only to a linked Telegram account", async () => {
+test("non-Crypto deposit callbacks give an informational response only to a linked Telegram account", async () => {
   const expectedMethods = [
     ["wallet_deposit_faucetpay", "FaucetPay"],
     ["wallet_deposit_card", "💳 Card"],
@@ -188,12 +188,19 @@ test("each deposit callback gives an informational response only to a linked Tel
       assert.ok(result.text.includes(label));
       assert.match(result.text, /being prepared and will be configured soon/);
     }
-    assert.deepEqual(
-      await telegramWalletDepositCallbackReply(7654321, "wallet_deposit_crypto", reader),
-      { handled: false },
-    );
   }
   assert.equal(profileLookups, 4);
+});
+
+test("Crypto deposit callback is explicitly delegated to the complete bot deposit flow", async () => {
+  assert.deepEqual(
+    await telegramWalletDepositCallbackReply(
+      7654321,
+      "wallet_deposit_crypto",
+      walletReader(),
+    ),
+    { handled: true, action: "start_crypto_deposit" },
+  );
 });
 
 test("rejects unlinked users and unknown deposit callbacks without payment actions", async () => {
