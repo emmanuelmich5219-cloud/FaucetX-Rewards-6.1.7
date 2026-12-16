@@ -1,4 +1,4 @@
-BEGIN;
+pnBEGIN;
 
 ALTER TABLE public.platform_settings
   ADD COLUMN IF NOT EXISTS bot_crypto_enabled boolean NOT NULL DEFAULT true;
