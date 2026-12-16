@@ -653,6 +653,9 @@ router.put("/admin/settings", async (req: Request, res: Response) => {
         throw Object.assign(new Error(`${key} must be a boolean`), { status: 400 });
       }
     }
+    if ("nowpayments_enabled" in payload && typeof payload["nowpayments_enabled"] !== "boolean") {
+      throw Object.assign(new Error("nowpayments_enabled must be a boolean"), { status: 400 });
+    }
     for (const key of MINING_BOOLEAN_SETTINGS) {
       if (key in payload && typeof payload[key] !== "boolean") {
         throw Object.assign(new Error(`${key} must be a boolean`), { status: 400 });

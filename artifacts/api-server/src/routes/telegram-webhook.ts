@@ -40,6 +40,11 @@ import {
   telegramCryptoPendingMessage,
 } from "../lib/telegram-crypto-deposit.js";
 import {
+  checkTelegramCryptoDepositConfiguration,
+  safeTelegramCryptoDiagnosticMessage,
+  telegramCryptoDepositRpcDiagnostics,
+} from "../lib/telegram-crypto-deposit-diagnostics.js";
+import {
   newTelegramCampaignRequestId,
   safeTelegramCampaignDiagnosticLog,
   telegramCampaignDiagnostic,
@@ -416,7 +421,9 @@ async function sendTelegramWalletDepositCallback(
       await startTelegramCryptoDeposit(chatId, telegramId);
     } catch (error) {
       logger.error(
-        { telegram_id: telegramId, error: error instanceof Error ? error.message : "unknown" },
+        {
+          error: safeTelegramCryptoDiagnosticMessage(error instanceof Error ? error.message : null) ?? "unknown",
+        },
         "Telegram Crypto deposit entry could not be started",
       );
       if (!await sendTelegramMessage(
@@ -437,36 +444,77 @@ function telegramCryptoAmountPrompt(minimum: number, maximum: number): string {
     "<i>Example: 1, 5, 10, 20 or 50.</i>";
 }
 
+async function diagnoseTelegramCryptoDepositConfiguration(requireCryptoEnabled = true) {
+  if (!supabase) {
+    const check = checkTelegramCryptoDepositConfiguration({
+      supabaseClientAvailable: false,
+      supabaseUrlPresent: Boolean(supabaseUrl),
+      supabaseServiceRoleKeyPresent: Boolean(serviceRoleKey),
+      settingsQuerySuccessful: false,
+      settings: null,
+      apiKeyOverride: process.env["NOWPAYMENTS_API_KEY"],
+      ipnSecretOverride: process.env["NOWPAYMENTS_IPN_SECRET"],
+      requireCryptoEnabled,
+    });
+    logger.error(
+      { stage: "telegram_crypto_deposit_configuration", ...check.diagnostics, failure_reason: check.failure_reason },
+      "Telegram Crypto deposit configuration is unavailable",
+    );
+    return check;
+  }
+
+  let data: Record<string, unknown> | null = null;
+  let error: { code?: string; message?: string } | null = null;
+  try {
+    const result = await supabase
+      .from("platform_settings")
+      .select("bot_crypto_enabled,nowpayments_enabled,nowpayments_api_key,nowpayments_ip_secret,telegram_mini_app_url")
+      .eq("id", 1)
+      .maybeSingle();
+    data = result.data;
+    error = result.error;
+  } catch (queryError) {
+    error = {
+      code: "SETTINGS_QUERY_THROWN",
+      message: queryError instanceof Error ? queryError.message : "Unknown settings query failure",
+    };
+  }
+  const check = checkTelegramCryptoDepositConfiguration({
+    supabaseClientAvailable: true,
+    supabaseUrlPresent: Boolean(supabaseUrl),
+    supabaseServiceRoleKeyPresent: Boolean(serviceRoleKey),
+    settingsQuerySuccessful: !error,
+    settings: data,
+    apiKeyOverride: process.env["NOWPAYMENTS_API_KEY"],
+    ipnSecretOverride: process.env["NOWPAYMENTS_IPN_SECRET"],
+    requireCryptoEnabled,
+  });
+  if (check.failure_reason) {
+    logger.error(
+      {
+        stage: "telegram_crypto_deposit_configuration",
+        ...check.diagnostics,
+        failure_reason: check.failure_reason,
+        settings_error_code: error?.code ?? null,
+        settings_error_message: safeTelegramCryptoDiagnosticMessage(error?.message),
+      },
+      "Telegram Crypto deposit configuration is unavailable",
+    );
+  } else {
+    logger.info(
+      { stage: "telegram_crypto_deposit_configuration", ...check.diagnostics },
+      "Telegram Crypto deposit configuration is ready",
+    );
+  }
+  return check;
+}
+
 async function configuredCryptoDepositSettings(requireCryptoEnabled = true) {
-  if (!supabase) throw new Error("Supabase server configuration is unavailable");
-  const { data, error } = await supabase
-    .from("platform_settings")
-    .select("bot_crypto_enabled,nowpayments_enabled,nowpayments_api_key,nowpayments_ip_secret,telegram_mini_app_url")
-    .eq("id", 1)
-    .maybeSingle();
-  if (error) throw new Error("Unable to load Crypto deposit settings");
-  if (
-    !data ||
-    (requireCryptoEnabled && data.bot_crypto_enabled !== true) ||
-    data.nowpayments_enabled !== true ||
-    !(process.env["NOWPAYMENTS_API_KEY"] || data.nowpayments_api_key) ||
-    !(process.env["NOWPAYMENTS_IPN_SECRET"] || data.nowpayments_ip_secret)
-  ) {
+  const check = await diagnoseTelegramCryptoDepositConfiguration(requireCryptoEnabled);
+  if (check.failure_reason || !check.mini_app_url) {
     throw new Error("Crypto deposits are temporarily unavailable. Please try again later.");
   }
-  if (typeof data.telegram_mini_app_url !== "string") {
-    throw new Error("The FaucetX Mini App URL is not configured.");
-  }
-  let url: URL;
-  try {
-    url = new URL(data.telegram_mini_app_url);
-  } catch {
-    throw new Error("The configured FaucetX Mini App URL is invalid.");
-  }
-  if (url.protocol !== "https:" || url.username || url.password) {
-    throw new Error("The configured FaucetX Mini App URL must use HTTPS.");
-  }
-  return { miniAppUrl: url.toString() };
+  return { miniAppUrl: check.mini_app_url };
 }
 
 async function sendTelegramCryptoInvoiceMessage(
@@ -483,15 +531,39 @@ async function sendTelegramCryptoInvoiceMessage(
 }
 
 async function startTelegramCryptoDeposit(chatId: number, telegramId: number): Promise<void> {
-  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  if (!supabase) {
+    logger.error(
+      {
+        stage: "telegram_crypto_deposit_entry",
+        rpc_function: "begin_telegram_crypto_deposit_amount_session",
+        supabase_client_available: false,
+      },
+      "Telegram Crypto deposit entry could not call its amount-session RPC",
+    );
+    throw new Error("Supabase server configuration is unavailable");
+  }
+  const rpcFunction = "begin_telegram_crypto_deposit_amount_session";
   const { data, error } = await supabase.rpc("begin_telegram_crypto_deposit_amount_session", {
     p_telegram_id: telegramId,
   });
   if (error || !data || typeof data !== "object") {
+    const diagnostics = telegramCryptoDepositRpcDiagnostics(data, error);
+    logger.error(
+      { stage: "telegram_crypto_deposit_entry", rpc_function: rpcFunction, ...diagnostics },
+      "Telegram Crypto deposit amount-session RPC failed",
+    );
     throw new Error("Unable to prepare Crypto deposit");
   }
   const result = data as Record<string, unknown>;
   if (result["success"] !== true) {
+    const diagnostics = telegramCryptoDepositRpcDiagnostics(result);
+    logger.warn(
+      { stage: "telegram_crypto_deposit_entry", rpc_function: rpcFunction, ...diagnostics },
+      "Telegram Crypto deposit amount session was not started",
+    );
+    if (result["code"] === "provider_disabled") {
+      await diagnoseTelegramCryptoDepositConfiguration();
+    }
     const text = result["code"] === "profile_not_found"
       ? "Link your Telegram account to FaucetX before making an advertising deposit."
       : result["code"] === "advertiser_unavailable"
@@ -502,6 +574,14 @@ async function startTelegramCryptoDeposit(chatId: number, telegramId: number): P
     }
     return;
   }
+  logger.info(
+    {
+      stage: "telegram_crypto_deposit_entry",
+      rpc_function: rpcFunction,
+      ...telegramCryptoDepositRpcDiagnostics(result),
+    },
+    "Telegram Crypto deposit amount-session RPC succeeded",
+  );
   if (result["code"] === "pending_exists" && typeof result["deposit_id"] === "string") {
     if (!await sendTelegramMessage(
       chatId,
@@ -638,6 +718,15 @@ async function handleTelegramCryptoDepositAmount(
     { p_telegram_id: telegramId },
   );
   if (sessionError || !sessionData || typeof sessionData !== "object") {
+    logger.error(
+      {
+        stage: "telegram_crypto_deposit_amount",
+        rpc_function: "get_telegram_crypto_deposit_amount_session",
+        rpc_error_code: sessionError?.code ?? null,
+        rpc_error_message: safeTelegramCryptoDiagnosticMessage(sessionError?.message),
+      },
+      "Telegram Crypto amount-session lookup failed",
+    );
     throw new Error("Could not verify Crypto deposit amount conversation");
   }
   const session = sessionData as Record<string, unknown>;
@@ -690,7 +779,18 @@ async function handleTelegramCryptoDepositAmount(
     p_telegram_id: telegramId,
     p_amount_usd: amount,
   });
-  if (error || !data || typeof data !== "object") throw new Error("Could not create Crypto deposit order");
+  if (error || !data || typeof data !== "object") {
+    logger.error(
+      {
+        stage: "telegram_crypto_deposit_amount",
+        rpc_function: "create_telegram_crypto_deposit",
+        rpc_error_code: error?.code ?? null,
+        rpc_error_message: safeTelegramCryptoDiagnosticMessage(error?.message),
+      },
+      "Telegram Crypto deposit order RPC failed",
+    );
+    throw new Error("Could not create Crypto deposit order");
+  }
   const result = data as Record<string, unknown>;
   if (result["success"] !== true) {
     if (result["code"] === "invalid_amount") {

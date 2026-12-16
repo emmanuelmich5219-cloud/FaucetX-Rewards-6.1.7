@@ -1010,6 +1010,10 @@ function EconomyTab() {
         {field('telegram_mini_app_url', 'Telegram Mini App URL', { type: 'url', placeholder: 'https://your-app.example.com' })}
         {field('platform_fee_percent', 'Platform Fee (%)', { step: 0.1, min: 0, max: 100 })}
         {field('min_deposit_usd', 'Min Deposit (USD)', { step: 1 })}
+        {field('nowpayments_enabled', 'NOWPayments Enabled', { type: 'toggle' })}
+        <p className="text-xs leading-5 text-muted">
+          Enable only after NOWPAYMENTS_API_KEY and NOWPAYMENTS_IPN_SECRET are configured in the production API environment. These credentials are never displayed in Admin Settings.
+        </p>
         {field('maintenance_mode', 'Maintenance Mode', { type: 'toggle' })}
         {field('earning_ads_maintenance_mode', 'Earnings & Ads Maintenance Mode', { type: 'toggle' })}
         {field('advertising_enabled', 'Advertising Page Enabled', { type: 'toggle' })}
