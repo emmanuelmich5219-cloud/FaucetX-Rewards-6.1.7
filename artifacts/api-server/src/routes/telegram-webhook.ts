@@ -38,7 +38,15 @@ import {
   telegramCryptoInvoiceMessage,
   telegramCryptoPendingKeyboard,
   telegramCryptoPendingMessage,
+  telegramCryptoStaleKeyboard,
+  telegramCryptoStaleMessage,
 } from "../lib/telegram-crypto-deposit.js";
+import {
+  TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS,
+  reconcileTelegramCryptoDeposit,
+  telegramCryptoDepositInvoiceCreatedAt,
+  type TelegramCryptoDepositRecoveryRecord,
+} from "../lib/telegram-crypto-deposit-recovery.js";
 import {
   checkTelegramCryptoDepositConfiguration,
   safeTelegramCryptoDiagnosticMessage,
@@ -526,14 +534,62 @@ async function configuredCryptoDepositSettings(requireCryptoEnabled = true) {
 async function sendTelegramCryptoInvoiceMessage(
   chatId: number,
   depositId: string,
+  resumeExisting = false,
 ): Promise<void> {
   const { miniAppUrl } = await configuredCryptoDepositSettings(false);
   const sent = await sendTelegramMessage(
     chatId,
     telegramCryptoInvoiceMessage(depositId),
-    { replyMarkup: telegramCryptoInvoiceKeyboard(miniAppUrl, depositId) },
+    { replyMarkup: telegramCryptoInvoiceKeyboard(miniAppUrl, depositId, resumeExisting) },
   );
   if (!sent) throw new Error("Could not send Crypto deposit confirmation to Telegram");
+}
+
+async function reconcileTelegramCryptoDepositForUser(
+  telegramId: number,
+  depositId: string,
+): Promise<{
+  deposit: TelegramCryptoDepositRecoveryRecord;
+  state: Awaited<ReturnType<typeof reconcileTelegramCryptoDeposit>>["state"];
+  providerStatus: string | null;
+}> {
+  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  const { data: profile, error: profileError } = await supabase
+    .from("profiles")
+    .select("id")
+    .eq("telegram_id", telegramId)
+    .maybeSingle();
+  if (profileError || !profile) throw new Error("Could not verify Telegram deposit ownership");
+  const { data: isOwner, error: ownerError } = await supabase.rpc(
+    "is_telegram_crypto_deposit_order_owner",
+    { p_user_id: profile.id, p_deposit_id: depositId },
+  );
+  if (ownerError || isOwner !== true) throw new Error("Could not verify Telegram deposit ownership");
+  const { data: deposit, error: depositError } = await supabase
+    .from("advertiser_deposits")
+    .select("id,amount_usd,status,nowpayments_id,nowpayments_invoice_id,payment_url,created_at,metadata")
+    .eq("id", depositId)
+    .eq("payment_method", "crypto")
+    .maybeSingle();
+  if (depositError || !deposit) throw new Error("Could not retrieve Telegram Crypto deposit");
+
+  let apiKey = process.env["NOWPAYMENTS_API_KEY"] ?? "";
+  if (deposit.nowpayments_id && !apiKey) {
+    const { data: settings, error: settingsError } = await supabase
+      .from("platform_settings")
+      .select("nowpayments_api_key")
+      .eq("id", 1)
+      .maybeSingle();
+    if (settingsError || !settings) throw new Error("Could not load NOWPayments status configuration");
+    apiKey = typeof settings.nowpayments_api_key === "string" ? settings.nowpayments_api_key : "";
+  }
+  const result = await reconcileTelegramCryptoDeposit(
+    supabase,
+    profile.id,
+    deposit,
+    apiKey,
+  );
+  return { deposit, state: result.state, providerStatus: result.providerStatus };
 }
 
 async function startTelegramCryptoDeposit(chatId: number, telegramId: number): Promise<void> {
@@ -592,9 +648,39 @@ async function startTelegramCryptoDeposit(chatId: number, telegramId: number): P
     "Telegram Crypto deposit amount-session RPC succeeded",
   );
   if (result["code"] === "pending_exists" && typeof result["deposit_id"] === "string") {
+    const recovery = await reconcileTelegramCryptoDepositForUser(
+      telegramId,
+      result["deposit_id"],
+    );
+    if (recovery.state === "stale" || recovery.state === "terminal") {
+      await startTelegramCryptoDeposit(chatId, telegramId);
+      return;
+    }
+    const invoiceAge = Date.now() - telegramCryptoDepositInvoiceCreatedAt(recovery.deposit);
+    if (recovery.state === "status_unavailable" && recovery.deposit.nowpayments_id) {
+      if (!await sendTelegramMessage(
+        chatId,
+        "NOWPayments returned an unrecognized status for your payment. Your deposit is preserved. Retry the status check or contact support before paying again.",
+      )) throw new Error("Could not send deposit reconciliation status to Telegram");
+      return;
+    }
+    if (
+      recovery.state === "status_unavailable" &&
+      recovery.deposit.payment_url &&
+      invoiceAge >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS
+    ) {
+      if (!await sendTelegramMessage(
+        chatId,
+        "We could not safely verify the status of your older NOWPayments invoice. Your deposit remains protected. Please retry shortly or contact support; do not start or pay a second deposit yet.",
+      )) throw new Error("Could not send deposit reconciliation status to Telegram");
+      return;
+    }
     if (!await sendTelegramMessage(
       chatId,
-      telegramCryptoPendingMessage(result["deposit_id"]),
+      telegramCryptoPendingMessage(
+        result["deposit_id"],
+        Boolean(recovery.deposit.payment_url && recovery.deposit.nowpayments_invoice_id),
+      ),
       { replyMarkup: telegramCryptoPendingKeyboard(result["deposit_id"]) },
     )) {
       throw new Error("Could not send pending Crypto deposit details to Telegram");
@@ -656,63 +742,77 @@ async function handleTelegramCryptoDepositCallback(
   const referenceId = match[2]!;
   if (match[1] === "new") {
     await configuredCryptoDepositSettings();
-    const { data, error } = await supabase.rpc("abandon_telegram_crypto_deposit", {
-      p_telegram_id: telegramId,
-      p_deposit_id: referenceId,
-    });
-    if (error || !data || typeof data !== "object") throw new Error("Could not start a new Crypto deposit");
-    const result = data as Record<string, unknown>;
-    if (result["success"] !== true) {
-      const message = result["code"] === "invoice_already_started"
-        ? "Your previous NOWPayments invoice is still active. Continue that deposit to avoid sending funds to an abandoned order."
-        : "This deposit can no longer be abandoned. Continue with the current order or contact support.";
-      if (!await sendTelegramMessage(chatId, message)) throw new Error("Could not send deposit status to Telegram");
+    const recovery = await reconcileTelegramCryptoDepositForUser(telegramId, referenceId);
+    const hasInvoice = Boolean(recovery.deposit.payment_url && recovery.deposit.nowpayments_invoice_id);
+    if (hasInvoice && recovery.state !== "stale" && recovery.state !== "terminal") {
+      const age = Date.now() - telegramCryptoDepositInvoiceCreatedAt(recovery.deposit);
+      const message = recovery.state === "processing"
+        ? "Your existing NOWPayments payment is already being processed. Do not start or submit another payment. Continue the existing order to monitor its status."
+        : recovery.state === "status_unavailable" && recovery.deposit.nowpayments_id
+          ? "NOWPayments returned an unrecognized status for your payment. Your deposit is preserved. Retry the status check or contact support before paying again or starting a new deposit."
+        : recovery.state === "status_unavailable" && age >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS
+          ? "We could not safely reconcile your older NOWPayments invoice. It remains protected. Please retry the status check or contact support; do not pay through the old invoice or start another deposit yet."
+          : "Your previous NOWPayments invoice is still available. Use Continue to resume the same payment. Start a New is available only after FaucetX safely reconciles an expired attempt.";
+      if (!await sendTelegramMessage(
+        chatId,
+        message,
+        { replyMarkup: telegramCryptoPendingKeyboard(referenceId) },
+      )) throw new Error("Could not send deposit status to Telegram");
       return true;
+    }
+
+    if (!hasInvoice && recovery.deposit.status === "pending") {
+      const { data, error } = await supabase.rpc("abandon_telegram_crypto_deposit", {
+        p_telegram_id: telegramId,
+        p_deposit_id: referenceId,
+      });
+      if (error || !data || typeof data !== "object") throw new Error("Could not start a new Crypto deposit");
+      const result = data as Record<string, unknown>;
+      if (result["success"] !== true) {
+        const message = result["code"] === "invoice_already_started"
+          ? "A payment invoice is still attached to this deposit. Continue it to avoid losing track of a payment."
+          : "This deposit can no longer be abandoned. Continue with the current order or contact support.";
+        if (!await sendTelegramMessage(chatId, message)) throw new Error("Could not send deposit status to Telegram");
+        return true;
+      }
     }
     await startTelegramCryptoDeposit(chatId, telegramId);
     return true;
   }
 
-  const { data: profile, error: profileError } = await supabase
-    .from("profiles")
-    .select("id")
-    .eq("telegram_id", telegramId)
-    .maybeSingle();
-  if (profileError) throw new Error("Could not verify Telegram deposit ownership");
-  if (!profile) {
-    if (!await sendTelegramMessage(chatId, "Link your Telegram account to FaucetX before continuing.")) {
-      throw new Error("Could not send account status to Telegram");
-    }
+  const recovery = await reconcileTelegramCryptoDepositForUser(telegramId, referenceId);
+  if (recovery.state === "stale") {
+    if (!await sendTelegramMessage(
+      chatId,
+      telegramCryptoStaleMessage(referenceId),
+      { replyMarkup: telegramCryptoStaleKeyboard(referenceId) },
+    )) throw new Error("Could not send stale deposit status to Telegram");
     return true;
   }
-  const { data: advertiser, error: advertiserError } = await supabase
-    .from("advertisers")
-    .select("id,status")
-    .eq("user_id", profile.id)
-    .maybeSingle();
-  if (advertiserError) throw new Error("Could not verify advertiser account");
-  if (!advertiser || advertiser.status !== "active") {
-    if (!await sendTelegramMessage(chatId, "An active advertiser account is required to continue this deposit.")) {
-      throw new Error("Could not send advertiser status to Telegram");
-    }
+  if (recovery.state === "terminal") {
+    await startTelegramCryptoDeposit(chatId, telegramId);
     return true;
   }
-  const { data: deposit, error: depositError } = await supabase
-    .from("advertiser_deposits")
-    .select("id")
-    .eq("id", referenceId)
-    .eq("advertiser_id", advertiser.id)
-    .eq("payment_method", "crypto")
-    .eq("status", "pending")
-    .maybeSingle();
-  if (depositError) throw new Error("Could not retrieve pending Crypto deposit");
-  if (!deposit) {
-    if (!await sendTelegramMessage(chatId, "This pending deposit is no longer available.")) {
-      throw new Error("Could not send deposit status to Telegram");
-    }
+  const invoiceAge = Date.now() - telegramCryptoDepositInvoiceCreatedAt(recovery.deposit);
+  if (recovery.state === "status_unavailable" && recovery.deposit.nowpayments_id) {
+    if (!await sendTelegramMessage(
+      chatId,
+      "NOWPayments returned an unrecognized status for your payment. Your deposit is preserved. Retry the status check or contact support before paying again.",
+    )) throw new Error("Could not send deposit reconciliation status to Telegram");
     return true;
   }
-  await sendTelegramCryptoInvoiceMessage(chatId, referenceId);
+  if (
+    recovery.state === "status_unavailable" &&
+    recovery.deposit.payment_url &&
+    invoiceAge >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS
+  ) {
+    if (!await sendTelegramMessage(
+      chatId,
+      "We could not safely verify the status of your older NOWPayments invoice. It remains protected. Please retry shortly or contact support; do not pay through the old checkout page.",
+    )) throw new Error("Could not send deposit reconciliation status to Telegram");
+    return true;
+  }
+  await sendTelegramCryptoInvoiceMessage(chatId, referenceId, true);
   return true;
 }
 

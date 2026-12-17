@@ -6,7 +6,13 @@ import {
   telegramCryptoInvoiceKeyboard,
   telegramCryptoPendingKeyboard,
   telegramCryptoPendingMessage,
+  telegramCryptoStaleMessage,
 } from "../src/lib/telegram-crypto-deposit.ts";
+import {
+  TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS,
+  summarizeTelegramCryptoProviderStatuses,
+  telegramCryptoDepositRecoveryState,
+} from "../src/lib/telegram-crypto-deposit-recovery.ts";
 import { verifyTelegramWebAppInitData } from "../src/lib/telegram-web-app-auth.ts";
 import {
   isFinalSuccessfulNowPaymentsStatus,
@@ -28,6 +34,50 @@ test("Telegram crypto amount validation enforces format, minimum, maximum, and p
   assert.equal(parseTelegramCryptoDepositAmount("-1", 1, 10_000), null);
 });
 
+test("72-hour recovery expires only a waiting unpaid provider payment", () => {
+  const now = Date.parse("2026-12-17T12:00:00.000Z");
+  const invoiceCreatedAt = now - TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS;
+  assert.equal(telegramCryptoDepositRecoveryState({
+    depositStatus: "pending",
+    invoiceCreatedAt: invoiceCreatedAt + 1,
+    providerStatus: "waiting",
+    now,
+  }), "eligible");
+  assert.equal(telegramCryptoDepositRecoveryState({
+    depositStatus: "pending",
+    invoiceCreatedAt,
+    providerStatus: "waiting",
+    now,
+  }), "stale");
+  for (const providerStatus of ["confirming", "confirmed", "partially_paid", "sending", "finished"]) {
+    assert.equal(telegramCryptoDepositRecoveryState({
+      depositStatus: "pending",
+      invoiceCreatedAt: invoiceCreatedAt - 1,
+      providerStatus,
+      now,
+    }), "processing");
+  }
+  assert.equal(telegramCryptoDepositRecoveryState({
+    depositStatus: "pending",
+    invoiceCreatedAt: invoiceCreatedAt - 1,
+    providerStatus: "expired",
+    now,
+  }), "terminal");
+  assert.equal(telegramCryptoDepositRecoveryState({
+    depositStatus: "pending",
+    invoiceCreatedAt: invoiceCreatedAt - 1,
+    providerStatus: "unrecognized",
+    now,
+  }), "status_unavailable");
+});
+
+test("multiple NOWPayments statuses cannot hide a submitted or unknown payment", () => {
+  assert.equal(summarizeTelegramCryptoProviderStatuses(["expired", "waiting"]), "waiting");
+  assert.equal(summarizeTelegramCryptoProviderStatuses(["waiting", "partially_paid"]), "partially_paid");
+  assert.equal(summarizeTelegramCryptoProviderStatuses(["waiting", "unknown"]), null);
+  assert.equal(summarizeTelegramCryptoProviderStatuses(["expired", "failed"]), "failed");
+});
+
 test("Telegram crypto keyboards preserve order references and use the configured Mini App domain", () => {
   const reference = "ref /?x";
   const pending = telegramCryptoPendingKeyboard(reference);
@@ -36,11 +86,15 @@ test("Telegram crypto keyboards preserve order references and use the configured
     `wallet_crypto_new:${reference}`,
   ]);
   assert.match(telegramCryptoPendingMessage(reference), /Pending Deposit Order/);
-  assert.match(telegramCryptoPendingMessage(reference), /saved deposit progress or Start a New/);
+  assert.match(telegramCryptoPendingMessage(reference), /previous NOWPayments deposit invoice is still available/);
+  assert.match(telegramCryptoStaleMessage(reference), /72-hour payment window/);
   const invoice = telegramCryptoInvoiceKeyboard("https://faucetx.example/app/", reference);
   const url = invoice.inline_keyboard[0][0].web_app.url;
   assert.equal(new URL(url).origin, "https://faucetx.example");
   assert.equal(new URL(url).pathname, "/app/ad-deposit/crypto-deposit/ref%20%2F%3Fx");
+  const resumedUrl = telegramCryptoInvoiceKeyboard("https://faucetx.example/app/", "deposit-1", true)
+    .inline_keyboard[0][0].web_app.url;
+  assert.equal(new URL(resumedUrl).searchParams.get("resume"), "1");
 });
 
 test("Telegram Mini App initData requires a valid HMAC, user, and recent auth_date", () => {

@@ -1,6 +1,13 @@
 import { Router, type Request, type Response } from "express";
 import { getAdminClient, verifyToken } from "../lib/supabaseAdmin.js";
 import { isSafeNowPaymentsInvoiceUrl, sameUsdAmount } from "../lib/nowpayments.js";
+import {
+  TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS,
+  reconcileTelegramCryptoDeposit,
+  telegramCryptoDepositInvoiceCreatedAt,
+  type TelegramCryptoDepositRecoveryRecord,
+  type TelegramCryptoDepositRecoveryState,
+} from "../lib/telegram-crypto-deposit-recovery.js";
 import { telegramInitDataMatchesUser } from "../lib/telegram-web-app-auth.js";
 import { logger } from "../lib/logger.js";
 
@@ -130,6 +137,49 @@ async function loadNowPaymentsConfiguration() {
   };
 }
 
+async function loadNowPaymentsApiKey(admin: ReturnType<typeof getAdminClient>): Promise<string> {
+  const { data: settings, error } = await admin
+    .from("platform_settings")
+    .select("nowpayments_api_key")
+    .eq("id", 1)
+    .maybeSingle();
+  if (error || !settings) {
+    throw Object.assign(new Error("Could not load payment verification settings"), { status: 503 });
+  }
+  const apiKey = process.env["NOWPAYMENTS_API_KEY"] || settings.nowpayments_api_key;
+  if (typeof apiKey !== "string" || !apiKey) {
+    throw Object.assign(new Error("NOWPayments status checking is not configured"), { status: 503 });
+  }
+  return apiKey;
+}
+
+function storedRecoveryState(
+  deposit: TelegramCryptoDepositRecoveryRecord,
+  providerStatus: string | null,
+  now: number,
+): TelegramCryptoDepositRecoveryState {
+  const metadata = isRecord(deposit.metadata) ? deposit.metadata : {};
+  if (metadata["faucetx_recovery_state"] === "stale") return "stale";
+  if (
+    deposit.status === "pending" &&
+    deposit.payment_url &&
+    now - telegramCryptoDepositInvoiceCreatedAt(deposit) >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS &&
+    !deposit.nowpayments_id
+  ) return "status_unavailable";
+  if (deposit.status !== "pending" || ["failed", "expired", "refunded"].includes(providerStatus ?? "")) {
+    return "terminal";
+  }
+  if (["confirming", "confirmed", "partially_paid", "sending", "finished"].includes(providerStatus ?? "")) {
+    return "processing";
+  }
+  if (providerStatus === "waiting") {
+    return now - telegramCryptoDepositInvoiceCreatedAt(deposit) >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS
+      ? "status_unavailable"
+      : "eligible";
+  }
+  return "status_unavailable";
+}
+
 router.get("/ad-deposit/crypto-deposit/:referenceId", async (req: Request, res: Response) => {
   try {
     const { userId } = await authenticateTelegramMiniApp(req);
@@ -144,6 +194,7 @@ router.get("/ad-deposit/crypto-deposit/:referenceId", async (req: Request, res: 
     const providerStatus = typeof metadata["payment_status"] === "string"
       ? metadata["payment_status"]
       : null;
+    const recoveryState = storedRecoveryState(deposit, providerStatus, Date.now());
     res.json({
       success: true,
       deposit: {
@@ -154,6 +205,15 @@ router.get("/ad-deposit/crypto-deposit/:referenceId", async (req: Request, res: 
         payment_method: "crypto",
         status: deposit.status,
         has_invoice: Boolean(deposit.payment_url && deposit.nowpayments_invoice_id),
+        invoice_created_at: metadata["nowpayments_invoice_created_at"] ?? deposit.created_at,
+        recovery_state: recoveryState,
+        can_resume: deposit.status === "pending" &&
+          recoveryState !== "stale" &&
+          recoveryState !== "terminal" &&
+          !(recoveryState === "status_unavailable" &&
+            (Boolean(deposit.nowpayments_id) ||
+              Date.now() - telegramCryptoDepositInvoiceCreatedAt(deposit) >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS)) &&
+          !["failed", "expired", "refunded", "confirming", "confirmed", "sending", "finished"].includes(providerStatus ?? ""),
         can_edit_amount: deposit.status === "pending" &&
           !deposit.payment_url && !deposit.nowpayments_invoice_id && !deposit.nowpayments_id &&
           !("invoice_creation_token" in metadata),
@@ -177,72 +237,60 @@ router.get("/ad-deposit/crypto-deposit/:referenceId/status", async (req: Request
   try {
     const { userId } = await authenticateTelegramMiniApp(req);
     const { admin, deposit } = await ownedDeposit(userId, String(req.params.referenceId));
-    let orderStatus = deposit.status;
-    let metadata = isRecord(deposit.metadata) ? deposit.metadata : {};
-    const lastPolledAt = Date.parse(String(metadata["status_polled_at"] ?? ""));
-    const providerPollDue = !Number.isFinite(lastPolledAt) || Date.now() - lastPolledAt >= 15_000;
-    if (deposit.status === "pending" && deposit.nowpayments_id && providerPollDue) {
-      const { data: settings, error: settingsError } = await admin
-        .from("platform_settings")
-        .select("nowpayments_api_key")
-        .eq("id", 1)
-        .maybeSingle();
-      if (settingsError || !settings) throw Object.assign(new Error("Could not load payment verification settings"), { status: 503 });
-      const apiKey = process.env["NOWPAYMENTS_API_KEY"] || settings.nowpayments_api_key;
-      if (typeof apiKey === "string" && apiKey) {
-        const providerResponse = await fetch(
-          `${NOWPAYMENTS_API}/payment/${encodeURIComponent(deposit.nowpayments_id)}`,
-          { headers: { "x-api-key": apiKey }, signal: AbortSignal.timeout(10_000) },
-        );
-        const providerData: unknown = await providerResponse.json().catch(() => null);
-        if (!providerResponse.ok || !isRecord(providerData)) {
-          throw Object.assign(new Error("Could not refresh NOWPayments status"), { status: 503 });
-        }
-        if (
-          String(providerData["payment_id"] ?? "") !== deposit.nowpayments_id ||
-          String(providerData["order_id"] ?? "") !== deposit.id ||
-          !sameUsdAmount(providerData["price_amount"], deposit.amount_usd) ||
-          String(providerData["price_currency"] ?? "").toLowerCase() !== "usd" ||
-          (deposit.nowpayments_invoice_id &&
-            String(providerData["invoice_id"] ?? "") !== deposit.nowpayments_invoice_id)
-        ) {
-          throw Object.assign(new Error("NOWPayments status does not match this deposit"), { status: 409 });
-        }
-        const internalFields = Object.fromEntries(
-          ["telegram_bot_deposit", "telegram_id", "source", "status_polled_at"].flatMap((key) =>
-            key in metadata ? [[key, metadata[key]]] : [],
-          ),
-        );
-        metadata = { ...providerData, ...internalFields, status_polled_at: new Date().toISOString() };
-        const providerStatus = typeof providerData["payment_status"] === "string"
-          ? providerData["payment_status"]
-          : null;
-        if (providerStatus === "failed" || providerStatus === "expired" || providerStatus === "refunded") {
-          orderStatus = providerStatus === "expired" ? "expired" : providerStatus;
-        }
-        const { error: updateError } = await admin
+    let currentDeposit: TelegramCryptoDepositRecoveryRecord = deposit;
+    let metadata = isRecord(currentDeposit.metadata) ? currentDeposit.metadata : {};
+    let providerStatus = typeof metadata["payment_status"] === "string" ? metadata["payment_status"] : null;
+    const now = Date.now();
+    const invoiceAge = now - telegramCryptoDepositInvoiceCreatedAt(currentDeposit);
+    const lastPolledAt = Date.parse(String(metadata["nowpayments_status_checked_at"] ?? ""));
+    const providerPollDue = !Number.isFinite(lastPolledAt) ||
+      now - lastPolledAt >= 15_000 ||
+      invoiceAge >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS;
+    let recoveryState = storedRecoveryState(currentDeposit, providerStatus, now);
+    if (currentDeposit.status === "pending" && providerPollDue) {
+      if (currentDeposit.nowpayments_id) {
+        const apiKey = await loadNowPaymentsApiKey(admin);
+        const recovery = await reconcileTelegramCryptoDeposit(admin, userId, currentDeposit, apiKey, now);
+        providerStatus = recovery.providerStatus;
+        recoveryState = recovery.state;
+        const { data: refreshed, error: refreshError } = await admin
           .from("advertiser_deposits")
-          .update({
-            status: orderStatus,
-            pay_currency: typeof providerData["pay_currency"] === "string"
-              ? providerData["pay_currency"]
-              : deposit.pay_currency,
-            metadata,
-          })
-          .eq("id", deposit.id)
-          .eq("status", "pending");
-        if (updateError) throw Object.assign(new Error("Could not save provider status"), { status: 503 });
+          .select("id,amount_usd,status,nowpayments_id,nowpayments_invoice_id,payment_url,created_at,metadata")
+          .eq("id", currentDeposit.id)
+          .eq("advertiser_id", deposit.advertiser_id)
+          .maybeSingle();
+        if (refreshError || !refreshed) throw Object.assign(new Error("Could not refresh saved deposit status"), { status: 503 });
+        currentDeposit = refreshed;
+        metadata = isRecord(currentDeposit.metadata) ? currentDeposit.metadata : {};
+        providerStatus = typeof metadata["payment_status"] === "string" ? metadata["payment_status"] : providerStatus;
+        recoveryState = storedRecoveryState(currentDeposit, providerStatus, now);
+      } else if (invoiceAge >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS) {
+        const recovery = await reconcileTelegramCryptoDeposit(
+          admin,
+          userId,
+          currentDeposit,
+          "",
+          now,
+        );
+        providerStatus = recovery.providerStatus;
+        recoveryState = recovery.state;
       }
     }
     res.json({
       success: true,
-      status: orderStatus,
-      provider_status: typeof metadata["payment_status"] === "string" ? metadata["payment_status"] : null,
-      amount_usd: Number(deposit.amount_usd),
+      status: currentDeposit.status,
+      provider_status: providerStatus,
+      recovery_state: recoveryState,
+      can_resume: currentDeposit.status === "pending" &&
+        recoveryState !== "stale" &&
+        !(recoveryState === "status_unavailable" &&
+          (Boolean(currentDeposit.nowpayments_id) || invoiceAge >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS)) &&
+        !["confirming", "confirmed", "sending", "finished"].includes(providerStatus ?? ""),
+      amount_usd: Number(currentDeposit.amount_usd),
       pay_currency: typeof metadata["pay_currency"] === "string"
         ? metadata["pay_currency"]
         : deposit.pay_currency,
-      payment_hash: deposit.status === "confirmed" && typeof metadata["payin_hash"] === "string"
+      payment_hash: currentDeposit.status === "confirmed" && typeof metadata["payin_hash"] === "string"
         ? metadata["payin_hash"]
         : null,
     });
@@ -296,8 +344,49 @@ router.post("/ad-deposit/crypto-deposit/:referenceId/invoice", async (req: Reque
     userId = auth.userId;
     referenceId = String(req.params.referenceId);
     const { deposit } = await ownedDeposit(userId, referenceId);
-    const configuration = await loadNowPaymentsConfiguration();
     const hasExistingInvoice = Boolean(deposit.payment_url && deposit.nowpayments_invoice_id);
+    if (hasExistingInvoice) {
+      const metadata = isRecord(deposit.metadata) ? deposit.metadata : {};
+      if (metadata["faucetx_recovery_state"] === "stale") {
+        throw Object.assign(new Error("This invoice is no longer resumable through FaucetX. Do not pay through the old checkout page; start a new deposit in the Telegram bot."), { status: 409 });
+      }
+      const admin = getAdminClient();
+      const apiKey = deposit.nowpayments_id ? await loadNowPaymentsApiKey(admin) : "";
+      const recovery = await reconcileTelegramCryptoDeposit(
+        admin,
+        userId,
+        deposit,
+        apiKey,
+      );
+      if (recovery.state === "stale") {
+        throw Object.assign(new Error("This invoice has reached FaucetX's 72-hour resumption limit. Do not pay through the old checkout page; start a new deposit in the Telegram bot."), { status: 409 });
+      }
+      if (recovery.state === "terminal") {
+        throw Object.assign(new Error("This payment attempt is no longer active. Return to the Telegram bot to start a new deposit."), { status: 409 });
+      }
+      if (recovery.state === "status_unavailable" && deposit.nowpayments_id) {
+        throw Object.assign(new Error("NOWPayments returned an unrecognized status. Your deposit is preserved; retry the status check or contact support before paying again."), { status: 503 });
+      }
+      if (recovery.state === "processing" && recovery.providerStatus !== "partially_paid") {
+        throw Object.assign(new Error("This payment is already being processed. Do not submit another payment; refresh this page to follow its status."), { status: 409 });
+      }
+      if (
+        recovery.state === "status_unavailable" &&
+        Date.now() - telegramCryptoDepositInvoiceCreatedAt(deposit) >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS
+      ) {
+        throw Object.assign(new Error("The 72-hour payment attempt could not be safely reconciled. Please retry the status check or contact support; do not start another deposit yet."), { status: 503 });
+      }
+      if (!isSafeNowPaymentsInvoiceUrl(deposit.payment_url)) {
+        throw Object.assign(new Error("Saved NOWPayments invoice URL is invalid"), { status: 502 });
+      }
+      res.json({
+        success: true,
+        invoice_url: deposit.payment_url,
+        amount_usd: deposit.amount_usd,
+      });
+      return;
+    }
+    const configuration = await loadNowPaymentsConfiguration();
     if (!configuration.botCryptoEnabled && !hasExistingInvoice) {
       throw Object.assign(new Error("Crypto deposits are temporarily unavailable"), { status: 503 });
     }

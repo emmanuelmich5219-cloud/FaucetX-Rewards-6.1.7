@@ -336,16 +336,21 @@ router.post("/advertiser/deposit-ipn", async (req: Request, res: Response) => {
       return;
     }
     const paymentIdText = String(paymentId);
-    if (deposit.nowpayments_id && deposit.nowpayments_id !== paymentIdText) {
-      res.status(409).json({ error: "NOWPayments payment ID does not match this deposit" });
-      return;
-    }
     const invoiceId = body["invoice_id"];
     if (
       deposit.nowpayments_invoice_id &&
       String(invoiceId ?? "") !== deposit.nowpayments_invoice_id
     ) {
       res.status(409).json({ error: "NOWPayments invoice ID does not match this deposit" });
+      return;
+    }
+    if (
+      deposit.nowpayments_id &&
+      deposit.nowpayments_id !== paymentIdText &&
+      (!deposit.nowpayments_invoice_id ||
+        String(invoiceId ?? "") !== deposit.nowpayments_invoice_id)
+    ) {
+      res.status(409).json({ error: "NOWPayments payment ID does not match this deposit invoice" });
       return;
     }
     if (
@@ -394,16 +399,52 @@ router.post("/advertiser/deposit-ipn", async (req: Request, res: Response) => {
     const metadata = deposit.metadata && typeof deposit.metadata === "object" && !Array.isArray(deposit.metadata)
       ? deposit.metadata as Record<string, unknown>
       : {};
+    const internalKeys = [
+      "telegram_bot_deposit",
+      "telegram_id",
+      "source",
+      "nowpayments_invoice_created_at",
+      "nowpayments_expected_amount_usd",
+      "nowpayments_expected_currency",
+      "nowpayments_status_checked_at",
+      "nowpayments_payment_statuses",
+      "faucetx_recovery_state",
+      "faucetx_recovery_stale_at",
+      "faucetx_recovery_reason",
+      "faucetx_supersedes_deposit_id",
+      "faucetx_reconciliation_required",
+    ];
+    const savedPaymentIds = Array.isArray(metadata["nowpayments_payment_ids"])
+      ? metadata["nowpayments_payment_ids"].filter((id): id is string => typeof id === "string")
+      : [];
+    const savedPaymentStatuses = metadata["nowpayments_payment_statuses"] &&
+      typeof metadata["nowpayments_payment_statuses"] === "object" &&
+      !Array.isArray(metadata["nowpayments_payment_statuses"])
+      ? metadata["nowpayments_payment_statuses"] as Record<string, unknown>
+      : {};
+    const paymentStatuses = {
+      ...savedPaymentStatuses,
+      [paymentIdText]: paymentStatus,
+    };
+    const paymentIds = [...new Set([
+      ...(deposit.nowpayments_id ? [deposit.nowpayments_id] : []),
+      ...savedPaymentIds,
+      paymentIdText,
+    ])];
     const providerMetadata = {
+      ...metadata,
       ...body,
       ...provider,
       ...Object.fromEntries(
-        ["telegram_bot_deposit", "telegram_id", "source"].flatMap((key) =>
+        internalKeys.flatMap((key) =>
           key in metadata ? [[key, metadata[key]]] : [],
         ),
       ),
       payment_status: paymentStatus,
       payment_id: paymentIdText,
+      nowpayments_invoice_id: deposit.nowpayments_invoice_id,
+      nowpayments_payment_ids: paymentIds,
+      nowpayments_payment_statuses: paymentStatuses,
     };
 
     if (isFinalSuccessfulNowPaymentsStatus(paymentStatus)) {
@@ -445,6 +486,24 @@ router.post("/advertiser/deposit-ipn", async (req: Request, res: Response) => {
     }
 
     if (["failed", "expired", "refunded"].includes(paymentStatus)) {
+      const hasOtherUnresolvedPayment = paymentIds.some((id) =>
+        id !== paymentIdText &&
+        !["failed", "expired", "refunded"].includes(String(paymentStatuses[id] ?? "")),
+      );
+      if (hasOtherUnresolvedPayment) {
+        const { error: updateError } = await admin
+          .from("advertiser_deposits")
+          .update({
+            nowpayments_id: deposit.nowpayments_id ?? paymentIdText,
+            pay_currency: typeof provider["pay_currency"] === "string" ? provider["pay_currency"] : deposit.pay_currency,
+            metadata: providerMetadata,
+          })
+          .eq("id", deposit.id)
+          .eq("status", "pending");
+        if (updateError) throw Object.assign(new Error("Could not record provider payment status"), { status: 503 });
+        res.json({ success: true, message: "This payment ended; another payment for the same invoice remains unresolved." });
+        return;
+      }
       const newStatus = paymentStatus === "expired" ? "expired" : paymentStatus;
       const { error: updateError } = await admin
         .from("advertiser_deposits")

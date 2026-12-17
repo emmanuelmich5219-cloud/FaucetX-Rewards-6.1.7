@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -23,10 +23,12 @@ type Deposit = {
   payment_method: 'crypto';
   status: 'pending' | 'confirmed' | 'failed' | 'expired' | 'refunded' | string;
   provider_status: string | null;
+  recovery_state: 'eligible' | 'stale' | 'terminal' | 'processing' | 'status_unavailable';
   pay_currency: string | null;
   payment_hash: string | null;
   can_edit_amount: boolean;
   has_invoice: boolean;
+  can_resume: boolean;
 };
 
 type ApiResult = Record<string, unknown>;
@@ -80,6 +82,7 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
   const [amountInput, setAmountInput] = useState('');
   const [copied, setCopied] = useState(false);
   const [checkoutFallbackUrl, setCheckoutFallbackUrl] = useState<string | null>(null);
+  const autoResumeStarted = useRef(false);
 
   const loadDeposit = useCallback(async () => {
     if (!session?.access_token) return;
@@ -105,10 +108,17 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
       payment_method: 'crypto',
       status: row.status,
       provider_status: typeof row.provider_status === 'string' ? row.provider_status : null,
+      recovery_state: row.recovery_state === 'stale' ||
+          row.recovery_state === 'terminal' ||
+          row.recovery_state === 'processing' ||
+          row.recovery_state === 'status_unavailable'
+        ? row.recovery_state
+        : 'eligible',
       pay_currency: typeof row.pay_currency === 'string' ? row.pay_currency : null,
       payment_hash: typeof row.payment_hash === 'string' ? row.payment_hash : null,
       can_edit_amount: row.can_edit_amount === true,
       has_invoice: row.has_invoice === true,
+      can_resume: row.can_resume === true,
     });
   }, [referenceId, session?.access_token]);
 
@@ -140,6 +150,13 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
           ...current,
           status: data.status,
           provider_status: typeof data.provider_status === 'string' ? data.provider_status : null,
+          recovery_state: data.recovery_state === 'stale' ||
+              data.recovery_state === 'terminal' ||
+              data.recovery_state === 'processing' ||
+              data.recovery_state === 'status_unavailable'
+            ? data.recovery_state
+            : 'eligible',
+          can_resume: data.can_resume === true,
           amount_usd: typeof data.amount_usd === 'number' ? data.amount_usd : current.amount_usd,
           pay_currency: typeof data.pay_currency === 'string' ? data.pay_currency : null,
           payment_hash: typeof data.payment_hash === 'string' ? data.payment_hash : null,
@@ -202,7 +219,7 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
   }
 
   async function confirmDeposit() {
-    if (!session?.access_token) return;
+    if (!session?.access_token || !deposit?.can_resume) return;
     setBusy(true);
     setError(null);
     let fallbackTimer: number | undefined;
@@ -230,6 +247,20 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
       setBusy(false);
     }
   }
+
+  useEffect(() => {
+    const shouldResume = new URLSearchParams(window.location.search).get('resume') === '1';
+    if (
+      autoResumeStarted.current ||
+      !shouldResume ||
+      !deposit?.has_invoice ||
+      !deposit.can_resume ||
+      deposit.recovery_state === 'processing' ||
+      deposit.recovery_state === 'stale'
+    ) return;
+    autoResumeStarted.current = true;
+    void confirmDeposit();
+  }, [deposit?.can_resume, deposit?.has_invoice, deposit?.id, deposit?.recovery_state]);
 
   function openCheckoutExternally() {
     if (!checkoutFallbackUrl) return;
@@ -269,6 +300,8 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
   const isSuccessful = deposit.status === 'confirmed';
   const isFailed = ['failed', 'expired', 'refunded'].includes(deposit.status);
   const isPartial = deposit.provider_status === 'partially_paid';
+  const isStale = deposit.recovery_state === 'stale';
+  const cannotSafelyResume = deposit.recovery_state === 'status_unavailable' && !deposit.can_resume;
   const checkoutReturn = new URLSearchParams(window.location.search).get('checkout');
 
   return (
@@ -365,6 +398,27 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
                   </div>
                 </div>
               </section>
+            ) : isStale || cannotSafelyResume ? (
+              <section className="mt-4 rounded-2xl border border-amber-300/15 bg-amber-400/5 p-4">
+                <div className="flex gap-3">
+                  <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-amber-300" />
+                  <div>
+                    <h3 className="font-bold text-amber-100">
+                      {isStale ? 'Invoice no longer resumable through FaucetX' : 'Payment status needs reconciliation'}
+                    </h3>
+                    <p className="mt-1 text-sm leading-5 text-amber-100/70">
+                      {isStale
+                        ? 'This unpaid attempt reached FaucetX’s 72-hour resumption limit. Do not pay through the old checkout page. Return to the Telegram bot to start a new deposit.'
+                        : 'FaucetX could not safely verify this payment attempt. Your deposit is preserved. Retry the status check or contact support; do not pay through an old invoice or create another deposit yet.'}
+                    </p>
+                  </div>
+                </div>
+                {isStale && (
+                  <button type="button" onClick={returnToBot} className="mt-4 w-full rounded-xl bg-emerald-400 px-4 py-3 text-sm font-bold text-[#102016]">
+                    Return to Telegram Bot
+                  </button>
+                )}
+              </section>
             ) : (
               <>
                 {deposit.provider_status && !isPartial && (
@@ -399,7 +453,7 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
 
                 <button
                   type="button"
-                  disabled={busy || deposit.status !== 'pending'}
+                  disabled={busy || deposit.status !== 'pending' || !deposit.can_resume}
                   onClick={() => void confirmDeposit()}
                   className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-400 px-5 py-4 font-extrabold text-[#102016] shadow-lg shadow-emerald-950/30 transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
                 >
