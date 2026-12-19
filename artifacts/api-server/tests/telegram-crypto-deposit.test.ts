@@ -7,6 +7,7 @@ import {
   telegramCryptoPendingKeyboard,
   telegramCryptoPendingMessage,
   telegramCryptoStaleMessage,
+  telegramCryptoInvoiceMessage,
 } from "../src/lib/telegram-crypto-deposit.ts";
 import {
   TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS,
@@ -49,6 +50,22 @@ test("72-hour recovery expires only a waiting unpaid provider payment", () => {
     providerStatus: "waiting",
     now,
   }), "stale");
+  assert.equal(telegramCryptoDepositRecoveryState({
+    depositStatus: "pending",
+    invoiceCreatedAt: invoiceCreatedAt + 1,
+    providerStatus: null,
+    hasInvoice: true,
+    hasPaymentId: false,
+    now,
+  }), "eligible");
+  assert.equal(telegramCryptoDepositRecoveryState({
+    depositStatus: "pending",
+    invoiceCreatedAt,
+    providerStatus: null,
+    hasInvoice: true,
+    hasPaymentId: false,
+    now,
+  }), "status_unavailable");
   for (const providerStatus of ["confirming", "confirmed", "partially_paid", "sending", "finished"]) {
     assert.equal(telegramCryptoDepositRecoveryState({
       depositStatus: "pending",
@@ -80,21 +97,21 @@ test("multiple NOWPayments statuses cannot hide a submitted or unknown payment",
 
 test("Telegram crypto keyboards preserve order references and use the configured Mini App domain", () => {
   const reference = "ref /?x";
-  const pending = telegramCryptoPendingKeyboard(reference);
-  assert.deepEqual(pending.inline_keyboard[0].map((button) => button.callback_data), [
-    `wallet_crypto_continue:${reference}`,
-    `wallet_crypto_new:${reference}`,
-  ]);
+  const pending = telegramCryptoPendingKeyboard(reference, "https://faucetx.example/app/");
+  assert.equal(pending.inline_keyboard[0][0].text, "Continue");
+  assert.equal(pending.inline_keyboard[0][0].web_app.url,
+    "https://faucetx.example/app/ad-deposit/crypto-deposit/ref%20%2F%3Fx");
+  assert.equal(pending.inline_keyboard[0][1].callback_data, `wallet_crypto_new:${reference}`);
   assert.match(telegramCryptoPendingMessage(reference), /Pending Deposit Order/);
   assert.match(telegramCryptoPendingMessage(reference), /previous NOWPayments deposit invoice is still available/);
+  assert.match(telegramCryptoPendingMessage("internal-id", "583104729"), /Deposit Reference: <code>583104729<\/code>/);
+  assert.match(telegramCryptoInvoiceMessage("internal-id", "583104729"), /Deposit Reference: <code>583104729<\/code>/);
   assert.match(telegramCryptoStaleMessage(reference), /72-hour payment window/);
   const invoice = telegramCryptoInvoiceKeyboard("https://faucetx.example/app/", reference);
   const url = invoice.inline_keyboard[0][0].web_app.url;
   assert.equal(new URL(url).origin, "https://faucetx.example");
   assert.equal(new URL(url).pathname, "/app/ad-deposit/crypto-deposit/ref%20%2F%3Fx");
-  const resumedUrl = telegramCryptoInvoiceKeyboard("https://faucetx.example/app/", "deposit-1", true)
-    .inline_keyboard[0][0].web_app.url;
-  assert.equal(new URL(resumedUrl).searchParams.get("resume"), "1");
+  assert.equal(new URL(url).search, "");
 });
 
 test("Telegram Mini App initData requires a valid HMAC, user, and recent auth_date", () => {

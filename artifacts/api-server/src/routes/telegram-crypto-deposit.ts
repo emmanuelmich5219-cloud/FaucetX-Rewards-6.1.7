@@ -5,6 +5,7 @@ import {
   TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS,
   reconcileTelegramCryptoDeposit,
   telegramCryptoDepositInvoiceCreatedAt,
+  telegramCryptoDepositRecoveryState,
   type TelegramCryptoDepositRecoveryRecord,
   type TelegramCryptoDepositRecoveryState,
 } from "../lib/telegram-crypto-deposit-recovery.js";
@@ -88,7 +89,7 @@ async function ownedDeposit(userId: string, referenceId: string) {
 
   const { data: deposit, error } = await admin
     .from("advertiser_deposits")
-    .select("id,advertiser_id,amount_usd,payment_method,status,nowpayments_id,nowpayments_invoice_id,pay_currency,payment_url,metadata,confirmed_at,created_at")
+    .select("id,advertiser_id,amount_usd,payment_method,status,nowpayments_id,nowpayments_invoice_id,pay_currency,payment_url,numeric_order_reference,metadata,confirmed_at,created_at")
     .eq("id", referenceId)
     .eq("advertiser_id", advertiser.id)
     .eq("payment_method", "crypto")
@@ -160,24 +161,14 @@ function storedRecoveryState(
 ): TelegramCryptoDepositRecoveryState {
   const metadata = isRecord(deposit.metadata) ? deposit.metadata : {};
   if (metadata["faucetx_recovery_state"] === "stale") return "stale";
-  if (
-    deposit.status === "pending" &&
-    deposit.payment_url &&
-    now - telegramCryptoDepositInvoiceCreatedAt(deposit) >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS &&
-    !deposit.nowpayments_id
-  ) return "status_unavailable";
-  if (deposit.status !== "pending" || ["failed", "expired", "refunded"].includes(providerStatus ?? "")) {
-    return "terminal";
-  }
-  if (["confirming", "confirmed", "partially_paid", "sending", "finished"].includes(providerStatus ?? "")) {
-    return "processing";
-  }
-  if (providerStatus === "waiting") {
-    return now - telegramCryptoDepositInvoiceCreatedAt(deposit) >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS
-      ? "status_unavailable"
-      : "eligible";
-  }
-  return "status_unavailable";
+  return telegramCryptoDepositRecoveryState({
+    depositStatus: deposit.status,
+    invoiceCreatedAt: telegramCryptoDepositInvoiceCreatedAt(deposit),
+    providerStatus,
+    hasInvoice: Boolean(deposit.payment_url && deposit.nowpayments_invoice_id),
+    hasPaymentId: Boolean(deposit.nowpayments_id),
+    now,
+  });
 }
 
 router.get("/ad-deposit/crypto-deposit/:referenceId", async (req: Request, res: Response) => {
@@ -206,16 +197,21 @@ router.get("/ad-deposit/crypto-deposit/:referenceId", async (req: Request, res: 
         status: deposit.status,
         has_invoice: Boolean(deposit.payment_url && deposit.nowpayments_invoice_id),
         invoice_created_at: metadata["nowpayments_invoice_created_at"] ?? deposit.created_at,
+        numeric_reference: deposit.numeric_order_reference ?? deposit.id,
+        replacement_warning: typeof metadata["faucetx_supersedes_deposit_id"] === "string",
         recovery_state: recoveryState,
         can_resume: deposit.status === "pending" &&
           recoveryState !== "stale" &&
           recoveryState !== "terminal" &&
           !(recoveryState === "status_unavailable" &&
+            Boolean(deposit.payment_url && deposit.nowpayments_invoice_id) &&
             (Boolean(deposit.nowpayments_id) ||
               Date.now() - telegramCryptoDepositInvoiceCreatedAt(deposit) >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS)) &&
-          !["failed", "expired", "refunded", "confirming", "confirmed", "sending", "finished"].includes(providerStatus ?? ""),
+          !["failed", "expired", "refunded", "confirming", "confirmed", "partially_paid", "sending", "finished"].includes(providerStatus ?? ""),
         can_edit_amount: deposit.status === "pending" &&
-          !deposit.payment_url && !deposit.nowpayments_invoice_id && !deposit.nowpayments_id &&
+          !["confirming", "confirmed", "partially_paid", "sending", "finished"].includes(providerStatus ?? "") &&
+          (recoveryState === "eligible" ||
+            (!deposit.payment_url && !deposit.nowpayments_invoice_id && !deposit.nowpayments_id)) &&
           !("invoice_creation_token" in metadata),
         provider_status: providerStatus,
         pay_currency: typeof metadata["pay_currency"] === "string"
@@ -247,7 +243,7 @@ router.get("/ad-deposit/crypto-deposit/:referenceId/status", async (req: Request
       now - lastPolledAt >= 15_000 ||
       invoiceAge >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS;
     let recoveryState = storedRecoveryState(currentDeposit, providerStatus, now);
-    if (currentDeposit.status === "pending" && providerPollDue) {
+    if (["pending", "expired", "failed"].includes(currentDeposit.status) && providerPollDue) {
       if (currentDeposit.nowpayments_id) {
         const apiKey = await loadNowPaymentsApiKey(admin);
         const recovery = await reconcileTelegramCryptoDeposit(admin, userId, currentDeposit, apiKey, now);
@@ -255,7 +251,7 @@ router.get("/ad-deposit/crypto-deposit/:referenceId/status", async (req: Request
         recoveryState = recovery.state;
         const { data: refreshed, error: refreshError } = await admin
           .from("advertiser_deposits")
-          .select("id,amount_usd,status,nowpayments_id,nowpayments_invoice_id,payment_url,created_at,metadata")
+          .select("id,amount_usd,status,nowpayments_id,nowpayments_invoice_id,payment_url,numeric_order_reference,created_at,metadata")
           .eq("id", currentDeposit.id)
           .eq("advertiser_id", deposit.advertiser_id)
           .maybeSingle();
@@ -284,9 +280,12 @@ router.get("/ad-deposit/crypto-deposit/:referenceId/status", async (req: Request
       can_resume: currentDeposit.status === "pending" &&
         recoveryState !== "stale" &&
         !(recoveryState === "status_unavailable" &&
+          Boolean(currentDeposit.payment_url && currentDeposit.nowpayments_invoice_id) &&
           (Boolean(currentDeposit.nowpayments_id) || invoiceAge >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS)) &&
-        !["confirming", "confirmed", "sending", "finished"].includes(providerStatus ?? ""),
+          !["failed", "expired", "refunded", "confirming", "confirmed", "partially_paid", "sending", "finished"].includes(providerStatus ?? ""),
       amount_usd: Number(currentDeposit.amount_usd),
+        invoice_created_at: metadata["nowpayments_invoice_created_at"] ?? currentDeposit.created_at,
+        numeric_reference: currentDeposit.numeric_order_reference ?? currentDeposit.id,
       pay_currency: typeof metadata["pay_currency"] === "string"
         ? metadata["pay_currency"]
         : deposit.pay_currency,
@@ -339,17 +338,23 @@ router.post("/ad-deposit/crypto-deposit/:referenceId/invoice", async (req: Reque
   let userId: string | null = null;
   let referenceId: string | null = null;
   let admin: ReturnType<typeof getAdminClient> | null = null;
+  let replacementCreated = false;
   try {
     const auth = await authenticateTelegramMiniApp(req);
     userId = auth.userId;
     referenceId = String(req.params.referenceId);
-    const { deposit } = await ownedDeposit(userId, referenceId);
-    const hasExistingInvoice = Boolean(deposit.payment_url && deposit.nowpayments_invoice_id);
+    let { deposit } = await ownedDeposit(userId, referenceId);
+    const requestedAmount = isRecord(req.body) ? req.body["amount_usd"] : undefined;
+    if (requestedAmount !== undefined &&
+      (typeof requestedAmount !== "number" || !Number.isFinite(requestedAmount))) {
+      throw Object.assign(new Error("A valid USD amount is required"), { status: 400 });
+    }
+
+    let hasExistingInvoice = Boolean(deposit.payment_url && deposit.nowpayments_invoice_id);
+    const amountChanged = typeof requestedAmount === "number" &&
+      !sameUsdAmount(requestedAmount, deposit.amount_usd);
     if (hasExistingInvoice) {
       const metadata = isRecord(deposit.metadata) ? deposit.metadata : {};
-      if (metadata["faucetx_recovery_state"] === "stale") {
-        throw Object.assign(new Error("This invoice is no longer resumable through FaucetX. Do not pay through the old checkout page; start a new deposit in the Telegram bot."), { status: 409 });
-      }
       const admin = getAdminClient();
       const apiKey = deposit.nowpayments_id ? await loadNowPaymentsApiKey(admin) : "";
       const recovery = await reconcileTelegramCryptoDeposit(
@@ -358,36 +363,98 @@ router.post("/ad-deposit/crypto-deposit/:referenceId/invoice", async (req: Reque
         deposit,
         apiKey,
       );
-      if (recovery.state === "stale") {
-        throw Object.assign(new Error("This invoice has reached FaucetX's 72-hour resumption limit. Do not pay through the old checkout page; start a new deposit in the Telegram bot."), { status: 409 });
+      if (amountChanged && typeof requestedAmount === "number") {
+        if (recovery.state === "processing" || recovery.providerStatus === "partially_paid") {
+          throw Object.assign(new Error("This payment has already been submitted and cannot be replaced. Continue monitoring its status."), { status: 409 });
+        }
+        if (recovery.state === "status_unavailable" && deposit.nowpayments_id) {
+          throw Object.assign(new Error("NOWPayments status could not be safely reconciled. Retry the status check before replacing this invoice."), { status: 503 });
+        }
+        if (recovery.state === "status_unavailable" &&
+          Date.now() - telegramCryptoDepositInvoiceCreatedAt(deposit) >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS) {
+          throw Object.assign(new Error("The 72-hour attempt could not be safely reconciled. Retry the status check before replacing it."), { status: 503 });
+        }
+        const { data: replacementData, error: replacementError } = await admin.rpc(
+          "replace_telegram_crypto_deposit",
+          {
+            p_user_id: userId,
+            p_deposit_id: deposit.id,
+            p_amount_usd: requestedAmount,
+          },
+        );
+        if (replacementError) throw Object.assign(new Error("Could not create a replacement deposit order"), { status: 503 });
+        const replacement = rpcObject(replacementData);
+        if (replacement["success"] !== true || typeof replacement["deposit_id"] !== "string") {
+          const code = replacement["code"];
+          const status = code === "invalid_amount" ? 400 :
+            code === "provider_disabled" ? 503 :
+              code === "payment_status_unknown" || code === "fresh_status_check_required" ? 503 : 409;
+          throw Object.assign(new Error(code === "invalid_amount"
+            ? `Amount must be between $${Number(replacement["minimum_usd"]).toFixed(2)} and $${Number(replacement["maximum_usd"]).toFixed(2)} USD, with no more than two decimal places.`
+            : code === "payment_processing"
+              ? "This payment is already being processed and cannot be replaced."
+              : "This deposit cannot be safely replaced. Refresh payment status or contact support."), { status });
+        }
+        referenceId = replacement["deposit_id"];
+        replacementCreated = true;
+        const replacementDeposit = await ownedDeposit(userId, referenceId);
+        deposit = replacementDeposit.deposit;
+        hasExistingInvoice = Boolean(deposit.payment_url && deposit.nowpayments_invoice_id);
+        if (hasExistingInvoice) {
+          res.json({
+            success: true,
+            replacement_created: true,
+            deposit_id: deposit.id,
+            numeric_reference: deposit.numeric_order_reference ?? deposit.id,
+            amount_usd: Number(deposit.amount_usd),
+          });
+          return;
+        }
+      } else {
+        if (metadata["faucetx_recovery_state"] === "stale" ||
+          recovery.state === "stale" || recovery.state === "terminal") {
+          throw Object.assign(new Error("This invoice is no longer resumable. Return to the Telegram bot to start a new deposit."), { status: 409 });
+        }
+        if (recovery.state === "status_unavailable") {
+          throw Object.assign(new Error("Payment status could not be safely verified. Retry the status check before paying."), { status: 503 });
+        }
+        if (recovery.state === "processing") {
+          throw Object.assign(new Error("This payment has already been submitted. Refresh this page to follow its status."), { status: 409 });
+        }
+        if (!isSafeNowPaymentsInvoiceUrl(deposit.payment_url)) {
+          throw Object.assign(new Error("Saved NOWPayments invoice URL is invalid"), { status: 502 });
+        }
+        res.json({
+          success: true,
+          invoice_url: deposit.payment_url,
+          amount_usd: deposit.amount_usd,
+          deposit_id: deposit.id,
+          numeric_reference: deposit.numeric_order_reference ?? deposit.id,
+        });
+        return;
       }
-      if (recovery.state === "terminal") {
-        throw Object.assign(new Error("This payment attempt is no longer active. Return to the Telegram bot to start a new deposit."), { status: 409 });
+    } else if (amountChanged && typeof requestedAmount === "number") {
+      const { data: amountData, error: amountError } = await getAdminClient().rpc(
+        "update_telegram_crypto_deposit_amount",
+        {
+          p_user_id: userId,
+          p_deposit_id: deposit.id,
+          p_amount_usd: requestedAmount,
+        },
+      );
+      if (amountError) throw Object.assign(new Error("Could not validate deposit amount"), { status: 503 });
+      const amountResult = rpcObject(amountData);
+      if (amountResult["success"] !== true) {
+        const status = amountResult["code"] === "invalid_amount" ? 400 : 409;
+        throw Object.assign(new Error(amountResult["code"] === "invalid_amount"
+          ? `Amount must be between $${Number(amountResult["minimum_usd"]).toFixed(2)} and $${Number(amountResult["maximum_usd"]).toFixed(2)} USD, with no more than two decimal places.`
+          : "This deposit amount can no longer be changed."), { status });
       }
-      if (recovery.state === "status_unavailable" && deposit.nowpayments_id) {
-        throw Object.assign(new Error("NOWPayments returned an unrecognized status. Your deposit is preserved; retry the status check or contact support before paying again."), { status: 503 });
-      }
-      if (recovery.state === "processing" && recovery.providerStatus !== "partially_paid") {
-        throw Object.assign(new Error("This payment is already being processed. Do not submit another payment; refresh this page to follow its status."), { status: 409 });
-      }
-      if (
-        recovery.state === "status_unavailable" &&
-        Date.now() - telegramCryptoDepositInvoiceCreatedAt(deposit) >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS
-      ) {
-        throw Object.assign(new Error("The 72-hour payment attempt could not be safely reconciled. Please retry the status check or contact support; do not start another deposit yet."), { status: 503 });
-      }
-      if (!isSafeNowPaymentsInvoiceUrl(deposit.payment_url)) {
-        throw Object.assign(new Error("Saved NOWPayments invoice URL is invalid"), { status: 502 });
-      }
-      res.json({
-        success: true,
-        invoice_url: deposit.payment_url,
-        amount_usd: deposit.amount_usd,
-      });
-      return;
+      const refreshed = await ownedDeposit(userId, referenceId);
+      deposit = refreshed.deposit;
     }
     const configuration = await loadNowPaymentsConfiguration();
-    if (!configuration.botCryptoEnabled && !hasExistingInvoice) {
+    if (!configuration.botCryptoEnabled) {
       throw Object.assign(new Error("Crypto deposits are temporarily unavailable"), { status: 503 });
     }
     admin = configuration.admin;
@@ -403,10 +470,20 @@ router.post("/ad-deposit/crypto-deposit/:referenceId/invoice", async (req: Reque
         if (!isSafeNowPaymentsInvoiceUrl(claim["invoice_url"])) {
           throw Object.assign(new Error("Saved NOWPayments invoice URL is invalid"), { status: 502 });
         }
-        res.json({
+        if (replacementCreated) {
+          res.json({
+            success: true,
+            replacement_created: true,
+            deposit_id: referenceId,
+            numeric_reference: deposit.numeric_order_reference ?? referenceId,
+            amount_usd: Number(claim["amount_usd"]),
+          });
+        } else res.json({
           success: true,
           invoice_url: claim["invoice_url"],
           amount_usd: claim["amount_usd"],
+          deposit_id: referenceId,
+          numeric_reference: deposit.numeric_order_reference ?? referenceId,
         });
         return;
       }
@@ -431,11 +508,12 @@ router.post("/ad-deposit/crypto-deposit/:referenceId/invoice", async (req: Reque
       throw Object.assign(new Error("Public API URL must use HTTPS"), { status: 503 });
     }
     const callbackUrl = new URL("/api/advertiser/deposit-ipn", apiBaseUrl.origin).toString();
+    const numericReference = deposit.numeric_order_reference ?? referenceId;
     const invoiceBody = {
       price_amount: Number(claim["amount_usd"]),
       price_currency: "usd",
       order_id: referenceId,
-      order_description: `FaucetX Advertising Balance deposit ${referenceId}`,
+      order_description: `FaucetX Advertising Balance deposit ${numericReference}`,
       ipn_callback_url: callbackUrl,
       success_url: configuredDepositPageUrl(configuration.miniAppUrl, referenceId, "success"),
       cancel_url: configuredDepositPageUrl(configuration.miniAppUrl, referenceId, "cancel"),
@@ -484,10 +562,20 @@ router.post("/ad-deposit/crypto-deposit/:referenceId/invoice", async (req: Reque
       throw Object.assign(new Error("Hosted invoice was created but could not be safely saved. Contact support before trying again."), { status: 503 });
     }
 
-    res.json({
+    if (replacementCreated) {
+      res.json({
+        success: true,
+        replacement_created: true,
+        deposit_id: referenceId,
+        numeric_reference: numericReference,
+        amount_usd: Number(claim["amount_usd"]),
+      });
+    } else res.json({
       success: true,
       invoice_url: providerData["invoice_url"],
       amount_usd: claim["amount_usd"],
+      deposit_id: referenceId,
+      numeric_reference: numericReference,
     });
   } catch (error) {
     if (releaseClaim && claimToken && admin && userId && referenceId) {

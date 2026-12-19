@@ -317,7 +317,7 @@ router.post("/advertiser/deposit-ipn", async (req: Request, res: Response) => {
     }
     const { data: deposit, error: depositError } = await admin
       .from("advertiser_deposits")
-      .select("id,amount_usd,payment_method,status,nowpayments_id,nowpayments_invoice_id,pay_currency,metadata")
+      .select("id,amount_usd,payment_method,status,nowpayments_id,nowpayments_invoice_id,pay_currency,numeric_order_reference,metadata")
       .eq("id", orderId)
       .maybeSingle();
     if (depositError) throw Object.assign(new Error("Could not load deposit"), { status: 503 });
@@ -443,6 +443,7 @@ router.post("/advertiser/deposit-ipn", async (req: Request, res: Response) => {
       payment_status: paymentStatus,
       payment_id: paymentIdText,
       nowpayments_invoice_id: deposit.nowpayments_invoice_id,
+      numeric_reference: deposit.numeric_order_reference ?? deposit.id,
       nowpayments_payment_ids: paymentIds,
       nowpayments_payment_statuses: paymentStatuses,
     };

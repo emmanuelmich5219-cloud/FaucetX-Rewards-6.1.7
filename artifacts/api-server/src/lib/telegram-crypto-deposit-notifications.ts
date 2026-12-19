@@ -17,9 +17,12 @@ function notificationMessage(payload: JsonRecord, depositId: string): string {
   const hash = typeof payload["payin_hash"] === "string" && payload["payin_hash"].trim()
     ? `\nPayment Hash: <code>${escapeHtml(payload["payin_hash"])}</code>`
     : "";
+  const reference = typeof payload["numeric_reference"] === "string"
+    ? payload["numeric_reference"]
+    : depositId;
   return "✅ <b>We've received your deposit.</b>\n\n" +
     `<b>$${amount.toFixed(2)} USD</b> has been credited to your advertising balance.\n\n` +
-    `Order ID: <code>${escapeHtml(depositId)}</code>${hash}\n\n` +
+    `Deposit Reference: <code>${escapeHtml(reference)}</code>${hash}\n\n` +
     "You can now use this balance to create your advertising campaigns.";
 }
 

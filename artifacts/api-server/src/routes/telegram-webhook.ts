@@ -534,13 +534,22 @@ async function configuredCryptoDepositSettings(requireCryptoEnabled = true) {
 async function sendTelegramCryptoInvoiceMessage(
   chatId: number,
   depositId: string,
-  resumeExisting = false,
 ): Promise<void> {
   const { miniAppUrl } = await configuredCryptoDepositSettings(false);
+  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  const { data: deposit, error } = await supabase
+    .from("advertiser_deposits")
+    .select("numeric_order_reference")
+    .eq("id", depositId)
+    .maybeSingle();
+  if (error || !deposit) throw new Error("Could not load Crypto deposit reference");
+  const numericReference = typeof deposit.numeric_order_reference === "string"
+    ? deposit.numeric_order_reference
+    : depositId;
   const sent = await sendTelegramMessage(
     chatId,
-    telegramCryptoInvoiceMessage(depositId),
-    { replyMarkup: telegramCryptoInvoiceKeyboard(miniAppUrl, depositId, resumeExisting) },
+    telegramCryptoInvoiceMessage(depositId, numericReference),
+    { replyMarkup: telegramCryptoInvoiceKeyboard(miniAppUrl, depositId) },
   );
   if (!sent) throw new Error("Could not send Crypto deposit confirmation to Telegram");
 }
@@ -567,7 +576,7 @@ async function reconcileTelegramCryptoDepositForUser(
   if (ownerError || isOwner !== true) throw new Error("Could not verify Telegram deposit ownership");
   const { data: deposit, error: depositError } = await supabase
     .from("advertiser_deposits")
-    .select("id,amount_usd,status,nowpayments_id,nowpayments_invoice_id,payment_url,created_at,metadata")
+    .select("id,amount_usd,status,nowpayments_id,nowpayments_invoice_id,payment_url,numeric_order_reference,created_at,metadata")
     .eq("id", depositId)
     .eq("payment_method", "crypto")
     .maybeSingle();
@@ -675,13 +684,15 @@ async function startTelegramCryptoDeposit(chatId: number, telegramId: number): P
       )) throw new Error("Could not send deposit reconciliation status to Telegram");
       return;
     }
+    const { miniAppUrl } = await configuredCryptoDepositSettings(false);
     if (!await sendTelegramMessage(
       chatId,
       telegramCryptoPendingMessage(
         result["deposit_id"],
+        recovery.deposit.numeric_order_reference ?? result["deposit_id"],
         Boolean(recovery.deposit.payment_url && recovery.deposit.nowpayments_invoice_id),
       ),
-      { replyMarkup: telegramCryptoPendingKeyboard(result["deposit_id"]) },
+      { replyMarkup: telegramCryptoPendingKeyboard(result["deposit_id"], miniAppUrl) },
     )) {
       throw new Error("Could not send pending Crypto deposit details to Telegram");
     }
@@ -756,7 +767,10 @@ async function handleTelegramCryptoDepositCallback(
       if (!await sendTelegramMessage(
         chatId,
         message,
-        { replyMarkup: telegramCryptoPendingKeyboard(referenceId) },
+        { replyMarkup: telegramCryptoPendingKeyboard(
+          referenceId,
+          (await configuredCryptoDepositSettings(false)).miniAppUrl,
+        ) },
       )) throw new Error("Could not send deposit status to Telegram");
       return true;
     }
@@ -784,7 +798,10 @@ async function handleTelegramCryptoDepositCallback(
   if (recovery.state === "stale") {
     if (!await sendTelegramMessage(
       chatId,
-      telegramCryptoStaleMessage(referenceId),
+      telegramCryptoStaleMessage(
+        referenceId,
+        recovery.deposit.numeric_order_reference ?? referenceId,
+      ),
       { replyMarkup: telegramCryptoStaleKeyboard(referenceId) },
     )) throw new Error("Could not send stale deposit status to Telegram");
     return true;
@@ -812,7 +829,7 @@ async function handleTelegramCryptoDepositCallback(
     )) throw new Error("Could not send deposit reconciliation status to Telegram");
     return true;
   }
-  await sendTelegramCryptoInvoiceMessage(chatId, referenceId, true);
+  await sendTelegramCryptoInvoiceMessage(chatId, referenceId);
   return true;
 }
 
@@ -918,10 +935,19 @@ async function handleTelegramCryptoDepositAmount(
     throw new Error("Crypto deposit order could not be created");
   }
   if (result["code"] === "pending_exists" && typeof result["deposit_id"] === "string") {
+    const recovery = await reconcileTelegramCryptoDepositForUser(
+      telegramId,
+      result["deposit_id"],
+    );
+    const { miniAppUrl } = await configuredCryptoDepositSettings(false);
     if (!await sendTelegramMessage(
       chatId,
-      telegramCryptoPendingMessage(result["deposit_id"]),
-      { replyMarkup: telegramCryptoPendingKeyboard(result["deposit_id"]) },
+      telegramCryptoPendingMessage(
+        result["deposit_id"],
+        recovery.deposit.numeric_order_reference ?? result["deposit_id"],
+        Boolean(recovery.deposit.payment_url && recovery.deposit.nowpayments_invoice_id),
+      ),
+      { replyMarkup: telegramCryptoPendingKeyboard(result["deposit_id"], miniAppUrl) },
     )) throw new Error("Could not send existing deposit details to Telegram");
     return true;
   }

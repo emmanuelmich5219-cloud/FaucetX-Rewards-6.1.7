@@ -8,7 +8,6 @@ import {
   ExternalLink,
   LoaderCircle,
   LockKeyhole,
-  Pencil,
   ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '../lib/auth';
@@ -29,6 +28,9 @@ type Deposit = {
   can_edit_amount: boolean;
   has_invoice: boolean;
   can_resume: boolean;
+  numeric_reference: string;
+  invoice_created_at: string | null;
+  replacement_warning: boolean;
 };
 
 type ApiResult = Record<string, unknown>;
@@ -78,11 +80,10 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState(false);
   const [amountInput, setAmountInput] = useState('');
+  const [clock, setClock] = useState(Date.now());
   const [copied, setCopied] = useState(false);
   const [checkoutFallbackUrl, setCheckoutFallbackUrl] = useState<string | null>(null);
-  const autoResumeStarted = useRef(false);
 
   const loadDeposit = useCallback(async () => {
     if (!session?.access_token) return;
@@ -119,7 +120,11 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
       can_edit_amount: row.can_edit_amount === true,
       has_invoice: row.has_invoice === true,
       can_resume: row.can_resume === true,
+      numeric_reference: typeof row.numeric_reference === 'string' ? row.numeric_reference : row.id,
+      invoice_created_at: typeof row.invoice_created_at === 'string' ? row.invoice_created_at : null,
+      replacement_warning: row.replacement_warning === true,
     });
+    setAmountInput(row.amount_usd.toFixed(2));
   }, [referenceId, session?.access_token]);
 
   useEffect(() => {
@@ -158,6 +163,8 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
             : 'eligible',
           can_resume: data.can_resume === true,
           amount_usd: typeof data.amount_usd === 'number' ? data.amount_usd : current.amount_usd,
+          numeric_reference: typeof data.numeric_reference === 'string' ? data.numeric_reference : current.numeric_reference,
+          invoice_created_at: typeof data.invoice_created_at === 'string' ? data.invoice_created_at : current.invoice_created_at,
           pay_currency: typeof data.pay_currency === 'string' ? data.pay_currency : null,
           payment_hash: typeof data.payment_hash === 'string' ? data.payment_hash : null,
         }
@@ -165,7 +172,11 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
   }, [referenceId, session?.access_token]);
 
   useEffect(() => {
-    if (!deposit || deposit.status !== 'pending' || !session?.access_token) return;
+    if (
+      !deposit ||
+      (!['pending', 'expired', 'failed'].includes(deposit.status)) ||
+      !session?.access_token
+    ) return;
     let active = true;
     let timeout: ReturnType<typeof setTimeout>;
     let attempts = 0;
@@ -189,8 +200,8 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
     };
   }, [deposit?.status, refreshStatus, session?.access_token]);
 
-  async function saveAmount() {
-    if (!deposit || !session?.access_token) return;
+  async function confirmDeposit() {
+    if (!session?.access_token || !deposit?.can_resume) return;
     if (!/^\d{1,8}(?:\.\d{1,2})?$/.test(amountInput.trim())) {
       setError('Enter a USD amount with no more than two decimal places.');
       return;
@@ -202,33 +213,21 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
     }
     setBusy(true);
     setError(null);
-    try {
-      const response = await fetch(apiUrl(`/api/ad-deposit/crypto-deposit/${encodeURIComponent(referenceId)}/amount`), {
-        method: 'POST',
-        headers: { ...miniAppHeaders(session.access_token), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount_usd: amount }),
-      });
-      await responseJson(response);
-      await loadDeposit();
-      setEditing(false);
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Could not update deposit amount.');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function confirmDeposit() {
-    if (!session?.access_token || !deposit?.can_resume) return;
-    setBusy(true);
-    setError(null);
     let fallbackTimer: number | undefined;
     try {
       const response = await fetch(apiUrl(`/api/ad-deposit/crypto-deposit/${encodeURIComponent(referenceId)}/invoice`), {
         method: 'POST',
-        headers: miniAppHeaders(session.access_token),
+        headers: { ...miniAppHeaders(session.access_token), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount_usd: amount }),
       });
       const data = await responseJson(response);
+      if (data.replacement_created === true && typeof data.deposit_id === 'string') {
+        const pathMarker = '/ad-deposit/crypto-deposit/';
+        const markerIndex = window.location.pathname.lastIndexOf(pathMarker);
+        const basePath = markerIndex >= 0 ? window.location.pathname.slice(0, markerIndex) : '';
+        window.location.replace(`${basePath}${pathMarker}${encodeURIComponent(data.deposit_id)}`);
+        return;
+      }
       if (typeof data.invoice_url !== 'string') throw new Error('NOWPayments did not return a hosted invoice URL.');
       const invoiceUrl = new URL(data.invoice_url);
       if (
@@ -249,18 +248,10 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
   }
 
   useEffect(() => {
-    const shouldResume = new URLSearchParams(window.location.search).get('resume') === '1';
-    if (
-      autoResumeStarted.current ||
-      !shouldResume ||
-      !deposit?.has_invoice ||
-      !deposit.can_resume ||
-      deposit.recovery_state === 'processing' ||
-      deposit.recovery_state === 'stale'
-    ) return;
-    autoResumeStarted.current = true;
-    void confirmDeposit();
-  }, [deposit?.can_resume, deposit?.has_invoice, deposit?.id, deposit?.recovery_state]);
+    if (!deposit?.has_invoice || deposit.status !== 'pending') return;
+    const timer = window.setInterval(() => setClock(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [deposit?.has_invoice, deposit?.status]);
 
   function openCheckoutExternally() {
     if (!checkoutFallbackUrl) return;
@@ -270,7 +261,7 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
 
   async function copyReference() {
     try {
-      await navigator.clipboard.writeText(referenceId);
+      await navigator.clipboard.writeText(deposit?.numeric_reference ?? referenceId);
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {
@@ -298,11 +289,18 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
   if (!deposit) return null;
 
   const isSuccessful = deposit.status === 'confirmed';
-  const isFailed = ['failed', 'expired', 'refunded'].includes(deposit.status);
+  const isFailed = ['failed', 'expired', 'refunded'].includes(deposit.status) && deposit.recovery_state !== 'processing';
   const isPartial = deposit.provider_status === 'partially_paid';
   const isStale = deposit.recovery_state === 'stale';
   const cannotSafelyResume = deposit.recovery_state === 'status_unavailable' && !deposit.can_resume;
   const checkoutReturn = new URLSearchParams(window.location.search).get('checkout');
+  const amountChanged = Number(amountInput) !== deposit.amount_usd;
+  const invoiceExpiresAt = deposit.invoice_created_at
+    ? Date.parse(deposit.invoice_created_at) + 72 * 60 * 60 * 1000
+    : Number.NaN;
+  const invoiceSecondsRemaining = Number.isFinite(invoiceExpiresAt)
+    ? Math.max(0, Math.ceil((invoiceExpiresAt - clock) / 1000))
+    : null;
 
   return (
     <main className="min-h-[100dvh] bg-[#100b1b] px-4 pb-8 pt-[max(20px,env(safe-area-inset-top))] text-white">
@@ -332,7 +330,8 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
             <h2 className="text-2xl font-extrabold">Deposit Successful!</h2>
             <p className="mt-2 text-sm leading-6 text-violet-100/65">Your advertising balance has been credited successfully.</p>
             <div className="mt-7 space-y-3 rounded-2xl border border-white/8 bg-black/15 p-4 text-left">
-              <Detail label="Order ID" value={deposit.id} />
+              <Detail label="Deposit Reference" value={deposit.numeric_reference} />
+              <Detail label="Internal Order ID" value={shortened(deposit.id)} />
               <Detail label="Amount Credited" value={`${money(deposit.amount_usd)} USD`} />
               <Detail label="Payment Currency" value={deposit.pay_currency?.toUpperCase() ?? 'Cryptocurrency'} />
               {deposit.payment_hash && <Detail label="Payment Hash" value={deposit.payment_hash} />}
@@ -353,40 +352,50 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
                   <p className="text-xs font-semibold uppercase tracking-[0.18em] text-violet-100/45">Advertising Balance</p>
                   <h2 className="mt-2 text-2xl font-extrabold tracking-tight">{money(deposit.amount_usd)} <span className="text-sm font-bold text-violet-100/55">USD</span></h2>
                 </div>
-                {deposit.can_edit_amount && !isFailed && (
-                  <button
-                    type="button"
-                    onClick={() => { setAmountInput(deposit.amount_usd.toFixed(2)); setEditing((current) => !current); setError(null); }}
-                    className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/5 text-violet-100/70"
-                    aria-label="Edit deposit amount"
-                  >
-                    <Pencil className="h-4 w-4" />
-                  </button>
-                )}
               </div>
-              {editing && deposit.can_edit_amount && (
+              {deposit.can_edit_amount && !isFailed && (
                 <div className="mb-5 rounded-2xl border border-violet-200/10 bg-black/15 p-3">
                   <label htmlFor="deposit-amount" className="mb-2 block text-xs font-semibold text-violet-100/60">
-                    New amount (minimum {money(deposit.minimum_usd)})
+                    Deposit amount (min {money(deposit.minimum_usd)} · max {money(deposit.maximum_usd)})
                   </label>
-                  <div className="flex gap-2">
-                    <input
-                      id="deposit-amount"
-                      inputMode="decimal"
-                      value={amountInput}
-                      onChange={(event) => setAmountInput(event.target.value)}
-                      className="min-w-0 flex-1 rounded-xl border border-white/10 bg-[#100b1b] px-3 py-3 text-sm font-bold outline-none focus:border-emerald-300/50"
-                    />
-                    <button type="button" disabled={busy} onClick={() => void saveAmount()} className="rounded-xl bg-emerald-400 px-4 text-sm font-bold text-[#102016] disabled:opacity-50">Save</button>
-                  </div>
+                  <input
+                    id="deposit-amount"
+                    type="number"
+                    min={deposit.minimum_usd}
+                    max={deposit.maximum_usd}
+                    step="0.01"
+                    inputMode="decimal"
+                    value={amountInput}
+                    onChange={(event) => setAmountInput(event.target.value)}
+                    disabled={busy || !deposit.can_resume}
+                    className="w-full rounded-xl border border-white/10 bg-[#100b1b] px-3 py-3 text-sm font-bold outline-none focus:border-emerald-300/50 disabled:opacity-60"
+                  />
+                  {deposit.has_invoice && amountChanged && (
+                    <p className="mt-2 text-xs leading-5 text-amber-100/70">
+                      Creating an updated invoice will supersede the current one. Do not pay through the old invoice.
+                    </p>
+                  )}
                 </div>
               )}
               <div className="space-y-3 border-t border-white/8 pt-4">
-                <Detail label="Order ID" value={shortened(deposit.id)} action={<button type="button" onClick={() => void copyReference()} className="rounded-lg p-1.5 text-violet-100/55" aria-label="Copy order ID">{copied ? <Check className="h-4 w-4 text-emerald-300" /> : <Copy className="h-4 w-4" />}</button>} />
+                <Detail label="Deposit Reference" value={deposit.numeric_reference} action={<button type="button" onClick={() => void copyReference()} className="rounded-lg p-1.5 text-violet-100/55" aria-label="Copy deposit reference">{copied ? <Check className="h-4 w-4 text-emerald-300" /> : <Copy className="h-4 w-4" />}</button>} />
+                <Detail label="Internal Order ID" value={shortened(deposit.id)} />
                 <Detail label="Payment Method" value="Crypto / NOWPayments" />
                 <Detail label="Payment Status" value={isFailed ? deposit.status : isPartial ? 'Partially paid · Not credited' : deposit.provider_status ?? 'Awaiting confirmation'} success={false} />
+                {deposit.has_invoice && invoiceSecondsRemaining !== null && invoiceSecondsRemaining > 0 && (
+                  <Detail
+                    label="FaucetX resumption window"
+                    value={`${Math.floor(invoiceSecondsRemaining / 3600)}h ${Math.floor((invoiceSecondsRemaining % 3600) / 60)}m remaining`}
+                  />
+                )}
               </div>
             </section>
+
+            {deposit.replacement_warning && (
+              <section className="mt-4 rounded-2xl border border-amber-300/15 bg-amber-400/5 p-4 text-xs leading-5 text-amber-100/80">
+                This invoice replaces a previous deposit invoice. Do not pay through the previous checkout page. Any late verified payment to that earlier invoice will still be reconciled separately.
+              </section>
+            )}
 
             {isFailed ? (
               <section className="mt-4 rounded-2xl border border-rose-300/15 bg-rose-500/5 p-4">
@@ -458,7 +467,11 @@ export function CryptoDepositScreen({ referenceId }: { referenceId: string }) {
                   className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-400 px-5 py-4 font-extrabold text-[#102016] shadow-lg shadow-emerald-950/30 transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {busy ? <LoaderCircle className="h-5 w-5 animate-spin" /> : <LockKeyhole className="h-4 w-4" />}
-                  {busy ? 'Preparing secure checkout…' : deposit.has_invoice ? 'Continue to Payment' : 'Confirm Deposit'}
+                  {busy
+                    ? (deposit.has_invoice && amountChanged ? 'Creating updated invoice…' : 'Preparing secure checkout…')
+                    : deposit.has_invoice && amountChanged
+                      ? 'Create Updated Invoice'
+                      : 'Continue to Payment'}
                 </button>
                 <p className="mt-3 text-center text-[11px] leading-5 text-violet-100/40">
                   The official NOWPayments checkout opens full-screen in this Telegram WebView. Your balance updates only after server-side payment verification.

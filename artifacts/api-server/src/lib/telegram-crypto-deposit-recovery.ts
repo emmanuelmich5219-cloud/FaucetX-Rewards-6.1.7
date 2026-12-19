@@ -17,6 +17,7 @@ export type TelegramCryptoDepositRecoveryRecord = {
   nowpayments_id: string | null;
   nowpayments_invoice_id: string | null;
   payment_url: string | null;
+  numeric_order_reference: string | null;
   created_at: string;
   metadata: unknown;
 };
@@ -57,18 +58,45 @@ export function telegramCryptoDepositRecoveryState(input: {
   depositStatus: string;
   invoiceCreatedAt: number;
   providerStatus: string | null;
+  hasInvoice?: boolean;
+  hasPaymentId?: boolean;
   now?: number;
 }): TelegramCryptoDepositRecoveryState {
-  if (input.depositStatus !== "pending" || ["failed", "expired", "refunded"].includes(input.providerStatus ?? "")) {
-    return "terminal";
-  }
   if (["confirming", "confirmed", "partially_paid", "sending", "finished"].includes(input.providerStatus ?? "")) {
     return "processing";
+  }
+  const knownProviderStatuses = [
+    "waiting",
+    "confirming",
+    "confirmed",
+    "partially_paid",
+    "sending",
+    "finished",
+    "failed",
+    "expired",
+    "refunded",
+  ];
+  if (input.providerStatus !== null && !knownProviderStatuses.includes(input.providerStatus)) {
+    return "status_unavailable";
+  }
+  const now = input.now ?? Date.now();
+  if (
+    input.depositStatus === "pending" &&
+    input.providerStatus === null &&
+    input.hasInvoice === true &&
+    input.hasPaymentId !== true
+  ) {
+    return Number.isFinite(input.invoiceCreatedAt) &&
+        now - input.invoiceCreatedAt >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS
+      ? "status_unavailable"
+      : "eligible";
+  }
+  if (input.depositStatus !== "pending" || ["failed", "expired", "refunded"].includes(input.providerStatus ?? "")) {
+    return "terminal";
   }
   if (input.providerStatus !== "waiting") {
     return "status_unavailable";
   }
-  const now = input.now ?? Date.now();
   return Number.isFinite(input.invoiceCreatedAt) &&
       now - input.invoiceCreatedAt >= TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS
     ? "stale"
@@ -83,7 +111,8 @@ export async function reconcileTelegramCryptoDeposit(
   now = Date.now(),
 ): Promise<{ state: TelegramCryptoDepositRecoveryState; providerStatus: string | null }> {
   const metadata = isRecord(deposit.metadata) ? deposit.metadata : {};
-  if (deposit.status !== "pending") {
+  if (deposit.status !== "pending" &&
+      !(["expired", "failed"].includes(deposit.status) && Boolean(deposit.nowpayments_id))) {
     return { state: "terminal", providerStatus: typeof metadata["payment_status"] === "string" ? metadata["payment_status"] : null };
   }
   if (!deposit.nowpayments_id) {
@@ -94,6 +123,8 @@ export async function reconcileTelegramCryptoDeposit(
       depositStatus: deposit.status,
       invoiceCreatedAt: telegramCryptoDepositInvoiceCreatedAt(deposit),
       providerStatus: storedStatus,
+      hasInvoice: Boolean(deposit.payment_url && deposit.nowpayments_invoice_id),
+      hasPaymentId: Boolean(deposit.nowpayments_id),
       now,
     });
     const invoiceAge = now - telegramCryptoDepositInvoiceCreatedAt(deposit);
@@ -196,13 +227,15 @@ export async function reconcileTelegramCryptoDeposit(
     nowpayments_payment_statuses: statusByPaymentId,
     nowpayments_status_checked_at: checkedAt,
   };
-  const terminalStatus = providerStatus === "expired" || providerStatus === "failed" || providerStatus === "refunded"
-    ? providerStatus
-    : "pending";
+  const nextOrderStatus = deposit.status === "pending"
+    ? providerStatus === "expired" || providerStatus === "failed" || providerStatus === "refunded"
+      ? providerStatus
+      : "pending"
+    : deposit.status;
   const { error: updateError } = await admin
     .from("advertiser_deposits")
     .update({
-      status: terminalStatus,
+      status: nextOrderStatus,
       nowpayments_id: deposit.nowpayments_id,
       pay_currency: typeof providerData["pay_currency"] === "string"
         ? providerData["pay_currency"]
@@ -210,7 +243,7 @@ export async function reconcileTelegramCryptoDeposit(
       metadata: nextMetadata,
     })
     .eq("id", deposit.id)
-    .eq("status", "pending");
+    .in("status", ["pending", "expired", "failed"]);
   if (updateError) {
     throw Object.assign(new Error("Could not save NOWPayments status. Please retry."), { status: 503 });
   }
