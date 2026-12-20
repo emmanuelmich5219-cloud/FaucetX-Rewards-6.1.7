@@ -7,6 +7,7 @@ import {
   taskCallbackData,
   taskCardText,
   telegramTaskCategory,
+  telegramTaskCampaignUnavailableReason,
   telegramTaskUrl,
   type TelegramTaskCampaign,
   type TelegramTask,
@@ -155,6 +156,87 @@ test("requires dedicated campaign records and rejects generic Telegram verificat
       now,
     ),
     [],
+  );
+});
+
+test("campaign listing and Joined callback share task status, schedule, and budget eligibility", () => {
+  const activeTask = task();
+  const activeCampaign = campaignRecord(activeTask.id, "channel");
+  const taskMap = new Map([[activeTask.id, activeCampaign]]);
+  assert.equal(
+    telegramTaskCampaignUnavailableReason(activeTask, activeCampaign, "join_chat", now),
+    null,
+  );
+  assert.equal(eligibleTelegramTasks(
+    [activeTask],
+    "join_chat",
+    profile,
+    [],
+    [],
+    [],
+    [],
+    taskMap,
+    { countryCode: null, deviceType: null },
+    now,
+  ).length, 1);
+  assert.equal(
+    telegramTaskCampaignUnavailableReason(
+      task({ status: "paused" }),
+      activeCampaign,
+      "join_chat",
+      now,
+    ),
+    "task_not_active",
+  );
+  assert.equal(
+    telegramTaskCampaignUnavailableReason(
+      task({ expires_at: "2026-11-29T12:00:00.000Z" }),
+      activeCampaign,
+      "join_chat",
+      now,
+    ),
+    "campaign_expired",
+  );
+  assert.equal(
+    telegramTaskCampaignUnavailableReason(
+      task({ completed_count: 20 }),
+      activeCampaign,
+      "join_chat",
+      now,
+    ),
+    "participant_limit_reached",
+  );
+  assert.equal(eligibleTelegramTasks(
+    [task({ status: "paused" })],
+    "join_chat",
+    profile,
+    [],
+    [],
+    [],
+    [],
+    taskMap,
+    { countryCode: null, deviceType: null },
+    now,
+  ).length, 0);
+  assert.equal(
+    telegramTaskCampaignUnavailableReason(
+      activeTask,
+      campaignRecord(activeTask.id, "channel", {
+        reserved_budget_usd: 1.99,
+      }),
+      "join_chat",
+      now,
+    ),
+    "campaign_budget_exhausted",
+  );
+  assert.equal(
+    telegramTaskCampaignUnavailableReason(
+      activeTask,
+      campaignRecord(activeTask.id, "channel", { advertiser_id: "another-advertiser" }),
+      "join_chat",
+      now,
+    ),
+    "campaign_owner_mismatch",
   );
 });
 

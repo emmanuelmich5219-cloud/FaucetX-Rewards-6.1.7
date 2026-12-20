@@ -7,6 +7,7 @@ import {
 } from "./telegram-bot.js";
 import { getAdminClient } from "./supabaseAdmin.js";
 import { telegramInternalServiceOptions } from "./telegram-internal-service.js";
+import { logger } from "./logger.js";
 import {
   telegramBotAdminState,
   telegramBotEarningReplyKeyboard,
@@ -21,6 +22,7 @@ import {
   taskCallbackData,
   taskCardText,
   telegramTaskCategory,
+  telegramTaskCampaignUnavailableReason,
   telegramTaskUrl,
   type EligibleTelegramTask,
   type TelegramTask,
@@ -1106,7 +1108,7 @@ async function readTask(
   const { data, error } = await admin
     .from("sponsored_tasks")
     .select(
-      "id,title,description,category,status,reward_amount,starts_at,expires_at,max_participants,completed_count,budget,spent,country_targeting,device_targeting,task_config",
+      "id,advertiser_id,title,description,category,status,reward_amount,starts_at,expires_at,max_participants,completed_count,budget,spent,country_targeting,device_targeting,task_config",
     )
     .eq("id", taskId)
     .maybeSingle();
@@ -2109,14 +2111,35 @@ async function processCallback(
     }
     const task = await readTask(admin, browse.current_task_id);
     const campaign = task ? await readCampaign(admin, task.id) : null;
-    if (
-      !task ||
-      !campaign ||
-      telegramTaskCategory(task, campaign) !== browse.category
-    ) {
+    const unavailableReason = task
+      ? telegramTaskCampaignUnavailableReason(task, campaign, browse.category)
+      : "task_missing";
+    if (!task || !campaign || unavailableReason) {
+      const diagnosticReason = unavailableReason ??
+        (!task ? "task_missing" : "campaign_missing");
+      logger.warn({
+        task_id: browse.current_task_id,
+        campaign_found: Boolean(campaign),
+        category: browse.category,
+        reason: diagnosticReason,
+      }, "Telegram task callback rejected because campaign is unavailable");
+      const messageByReason: Record<string, string> = {
+        campaign_missing: "This campaign configuration is unavailable. Please return to the task list.",
+        campaign_owner_mismatch: "This campaign is no longer available. Please return to the task list.",
+        campaign_type_mismatch: "This campaign does not match the current task. Please return to the task list.",
+        task_missing: "This task is no longer available. Please return to the task list.",
+        task_not_active: "This campaign is paused or no longer active.",
+        campaign_not_started: "This campaign is not available yet.",
+        campaign_expired: "This campaign has expired.",
+        participant_limit_reached: "This campaign has reached its participant limit.",
+        task_budget_exhausted: "This campaign has no remaining task budget.",
+        campaign_budget_exhausted: "This campaign has no remaining reserved budget.",
+        campaign_destination_invalid: "This campaign destination is unavailable.",
+        invalid_campaign_schedule: "This campaign has an invalid schedule and is unavailable.",
+      };
       await sendTelegramMessage(
         message.chat.id,
-        "This advertiser campaign is no longer available.",
+        messageByReason[diagnosticReason] ?? "This campaign is unavailable. Please return to the task list.",
       );
       return true;
     }

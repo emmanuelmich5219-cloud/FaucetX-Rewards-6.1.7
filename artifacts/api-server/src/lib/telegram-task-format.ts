@@ -210,6 +210,45 @@ function campaignBudgetAvailable(
   );
 }
 
+export function telegramTaskCampaignUnavailableReason(
+  task: TelegramTask,
+  campaign: TelegramTaskCampaign | null,
+  category: TelegramTaskCategory,
+  now = new Date(),
+): string | null {
+  if (!campaign || campaign.task_id !== task.id) return "campaign_missing";
+  if (
+    !task.advertiser_id ||
+    !campaign.advertiser_id ||
+    task.advertiser_id !== campaign.advertiser_id
+  ) return "campaign_owner_mismatch";
+  if (telegramTaskCategory(task, campaign) !== category) return "campaign_type_mismatch";
+  if (category === "join_chat" && !campaign.channel_chat_id) {
+    return "campaign_destination_invalid";
+  }
+  if (task.status !== "active") return "task_not_active";
+
+  const startsAt = task.starts_at ? new Date(task.starts_at) : null;
+  const expiresAt = task.expires_at ? new Date(task.expires_at) : null;
+  if (
+    (startsAt && !Number.isFinite(startsAt.getTime())) ||
+    (expiresAt && !Number.isFinite(expiresAt.getTime()))
+  ) return "invalid_campaign_schedule";
+  if (startsAt && startsAt > now) return "campaign_not_started";
+  if (expiresAt && expiresAt < now) return "campaign_expired";
+  if (
+    number(task.max_participants) > 0 &&
+    number(task.completed_count) >= number(task.max_participants)
+  ) return "participant_limit_reached";
+  if (
+    number(task.budget) > 0 &&
+    number(task.spent) + number(task.reward_amount) > number(task.budget)
+  ) return "task_budget_exhausted";
+  if (!campaignBudgetAvailable(campaign)) return "campaign_budget_exhausted";
+  if (!telegramTaskUrl(campaign.channel_url)) return "campaign_destination_invalid";
+  return null;
+}
+
 export function telegramTaskCategory(
   task: TelegramTask,
   campaign: TelegramTaskCampaign | null,
@@ -283,26 +322,10 @@ export function eligibleTelegramTasks(
   return tasks
     .filter((task) => {
       const campaign = campaigns.get(task.id) ?? null;
-      if (
-        telegramTaskCategory(task, campaign) !== category ||
-        task.status !== "active"
-      )
-        return false;
+      if (telegramTaskCampaignUnavailableReason(task, campaign, category, now)) return false;
       if (
         skippedTaskIds.includes(task.id) ||
         unavailableTaskIds.includes(task.id)
-      )
-        return false;
-      if (task.starts_at && new Date(task.starts_at) > now) return false;
-      if (task.expires_at && new Date(task.expires_at) < now) return false;
-      if (
-        number(task.max_participants) > 0 &&
-        number(task.completed_count) >= number(task.max_participants)
-      )
-        return false;
-      if (
-        number(task.budget) > 0 &&
-        number(task.spent) + number(task.reward_amount) > number(task.budget)
       )
         return false;
 
@@ -370,8 +393,6 @@ export function eligibleTelegramTasks(
         return false;
       }
 
-      if (!campaignBudgetAvailable(campaign)) return false;
-      if (!campaign || !telegramTaskUrl(campaign.channel_url)) return false;
       return true;
     })
     .map((task) => ({
