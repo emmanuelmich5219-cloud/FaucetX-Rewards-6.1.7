@@ -28,6 +28,7 @@ import { Coins, ShieldAlert } from 'lucide-react';
 import type { AppView } from './lib/types';
 import { AnimatePresence, motion } from 'framer-motion';
 import { CryptoDepositScreen } from './screens/CryptoDepositScreen';
+import { FaucetPayDepositScreen } from './screens/FaucetPayDepositScreen';
 
 function AppContent() {
   const { profile, loading, settings, authError, isInTelegram } = useAuth();
@@ -51,6 +52,9 @@ function AppContent() {
   const cryptoDepositPathMarker = '/ad-deposit/crypto-deposit/';
   const cryptoDepositPathIndex = window.location.pathname.lastIndexOf(cryptoDepositPathMarker);
   const isCryptoDepositPath = cryptoDepositPathIndex >= 0;
+  const faucetPayDepositPathMarker = '/ad-deposit/faucetpay/';
+  const faucetPayDepositPathIndex = window.location.pathname.lastIndexOf(faucetPayDepositPathMarker);
+  const isFaucetPayDepositPath = faucetPayDepositPathIndex >= 0;
 
   if (loading) {
     return (
@@ -81,6 +85,18 @@ function AppContent() {
       referenceId = '';
     }
     return <CryptoDepositScreen referenceId={referenceId} />;
+  }
+  if (isFaucetPayDepositPath) {
+    const rawReferenceId = window.location.pathname
+      .slice(faucetPayDepositPathIndex + faucetPayDepositPathMarker.length)
+      .replace(/\/+$/, '');
+    let referenceId = rawReferenceId;
+    try {
+      referenceId = decodeURIComponent(rawReferenceId);
+    } catch {
+      referenceId = '';
+    }
+    return <FaucetPayDepositScreen referenceId={referenceId} />;
   }
 
   if (!profile) {

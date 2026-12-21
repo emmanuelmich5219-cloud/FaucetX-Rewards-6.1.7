@@ -2,7 +2,11 @@ export const telegramBotDepositSettingKeys = [
   "bot_crypto_enabled",
   "bot_crypto_min_deposit_usd",
   "bot_crypto_max_deposit_usd",
+  "faucetpay_enabled",
+  "faucetpay_merchant_username",
+  "faucetpay_pricing_currency",
   "bot_faucetpay_min_deposit_usd",
+  "bot_faucetpay_max_deposit_usd",
   "bot_card_min_deposit_usd",
   "bot_telegram_stars_min_deposit_usd",
   "bot_ton_connect_min_deposit_usd",
@@ -20,6 +24,21 @@ export function validateTelegramBotDepositSettings(
     const value = payload[key];
     if (key === "bot_crypto_enabled") {
       if (typeof value !== "boolean") return "bot_crypto_enabled must be a boolean";
+      continue;
+    }
+    if (key === "faucetpay_enabled") {
+      if (typeof value !== "boolean") return "faucetpay_enabled must be a boolean";
+      continue;
+    }
+    if (key === "faucetpay_merchant_username") {
+      if (typeof value !== "string" ||
+          (value.trim() !== "" && !/^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(value.trim()))) {
+        return "faucetpay_merchant_username must be a valid FaucetPay merchant username";
+      }
+      continue;
+    }
+    if (key === "faucetpay_pricing_currency") {
+      if (value !== "USDT") return "FaucetPay pricing currency must be USDT";
       continue;
     }
     if (
@@ -43,6 +62,17 @@ export function validateTelegramBotDepositSettings(
     maximum < minimum
   ) {
     return "Crypto maximum deposit must be greater than or equal to the Crypto minimum deposit";
+  }
+  const faucetPayMinimum = merged["bot_faucetpay_min_deposit_usd"];
+  const faucetPayMaximum = merged["bot_faucetpay_max_deposit_usd"];
+  if (
+    typeof faucetPayMinimum !== "number" ||
+    typeof faucetPayMaximum !== "number" ||
+    !Number.isFinite(faucetPayMinimum) ||
+    !Number.isFinite(faucetPayMaximum) ||
+    faucetPayMaximum < faucetPayMinimum
+  ) {
+    return "FaucetPay maximum deposit must be greater than or equal to the FaucetPay minimum deposit";
   }
   return null;
 }

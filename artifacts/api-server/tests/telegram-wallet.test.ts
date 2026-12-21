@@ -158,7 +158,7 @@ test("deposit prompt has exactly five vertically stacked methods with unique cal
   );
 });
 
-test("non-Crypto deposit callbacks give an informational response only to a linked Telegram account", async () => {
+test("FaucetPay starts its deposit flow while unsupported non-Crypto methods remain informational", async () => {
   const expectedMethods = [
     ["wallet_deposit_faucetpay", "FaucetPay"],
     ["wallet_deposit_card", "💳 Card"],
@@ -181,7 +181,13 @@ test("non-Crypto deposit callbacks give an informational response only to a link
     },
   };
 
-  for (const [callback, label] of expectedMethods) {
+  const faucetPay = await telegramWalletDepositCallbackReply(
+    7654321,
+    "wallet_deposit_faucetpay",
+    reader,
+  );
+  assert.deepEqual(faucetPay, { handled: true, action: "start_faucetpay_deposit" });
+  for (const [callback, label] of expectedMethods.slice(1)) {
     const result = await telegramWalletDepositCallbackReply(7654321, callback, reader);
     assert.equal(result.handled, true);
     if (result.handled) {

@@ -42,6 +42,16 @@ import {
   telegramCryptoStaleMessage,
 } from "../lib/telegram-crypto-deposit.js";
 import {
+  parseTelegramFaucetPayDepositAmount,
+  telegramFaucetPayAmountPrompt,
+  telegramFaucetPayCancelKeyboard,
+  telegramFaucetPayConfirmKeyboard,
+  telegramFaucetPayDepositMessage,
+  telegramFaucetPayPendingKeyboard,
+  telegramFaucetPayPendingMessage,
+} from "../lib/telegram-faucetpay-deposit.js";
+import { faucetPayMerchantUsername } from "../lib/faucetpay.js";
+import {
   TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS,
   reconcileTelegramCryptoDeposit,
   telegramCryptoDepositInvoiceCreatedAt,
@@ -445,7 +455,278 @@ async function sendTelegramWalletDepositCallback(
     }
     return;
   }
+  if ("action" in response && response.action === "start_faucetpay_deposit") {
+    try {
+      await startTelegramFaucetPayDeposit(chatId, telegramId);
+    } catch (error) {
+      logger.error(
+        { error: error instanceof Error ? error.message : "unknown" },
+        "Telegram FaucetPay deposit entry could not be started",
+      );
+      if (!await sendTelegramMessage(
+        chatId,
+        "FaucetPay deposits are temporarily unavailable. Please try again later.",
+      )) throw new Error("Could not send FaucetPay deposit availability message to Telegram");
+    }
+    return;
+  }
   if ("text" in response) await sendTelegramMessage(chatId, response.text);
+}
+
+async function telegramFaucetPayDepositSettings(
+  requireEnabled = true,
+  requireMerchant = true,
+) {
+  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  const { data, error } = await supabase
+    .from("platform_settings")
+    .select("faucetpay_enabled,faucetpay_merchant_username,faucetpay_pricing_currency,bot_faucetpay_min_deposit_usd,bot_faucetpay_max_deposit_usd,telegram_mini_app_url")
+    .eq("id", 1)
+    .maybeSingle();
+  if (error || !data) throw new Error("FaucetPay deposit settings are unavailable");
+  if (requireEnabled && data.faucetpay_enabled !== true) throw new Error("FaucetPay deposits are disabled");
+  if (requireMerchant && !faucetPayMerchantUsername(
+    process.env["FAUCETPAY_MERCHANT_USERNAME"] || data.faucetpay_merchant_username,
+  )) throw new Error("FaucetPay merchant username is not configured");
+  if (data.faucetpay_pricing_currency !== "USDT") {
+    throw new Error("FaucetPay pricing currency must be USDT");
+  }
+  const minimum = Number(data.bot_faucetpay_min_deposit_usd);
+  const maximum = Number(data.bot_faucetpay_max_deposit_usd);
+  if (!Number.isFinite(minimum) || minimum <= 0 ||
+      !Number.isFinite(maximum) || maximum < minimum) {
+    throw new Error("FaucetPay deposit limits are invalid");
+  }
+  let miniAppUrl: URL;
+  try {
+    miniAppUrl = new URL(String(data.telegram_mini_app_url));
+  } catch {
+    throw new Error("Telegram Mini App URL is not configured");
+  }
+  if (miniAppUrl.protocol !== "https:" || miniAppUrl.username || miniAppUrl.password) {
+    throw new Error("Telegram Mini App URL must use HTTPS");
+  }
+  return { minimum, maximum, miniAppUrl: miniAppUrl.toString() };
+}
+
+async function sendTelegramFaucetPayPending(
+  chatId: number,
+  depositId: string,
+  amount: number,
+  numericReference: string,
+): Promise<void> {
+  const settings = await telegramFaucetPayDepositSettings(false, false);
+  const sent = await sendTelegramMessage(
+    chatId,
+    telegramFaucetPayPendingMessage(amount, numericReference),
+    { replyMarkup: telegramFaucetPayPendingKeyboard(depositId, settings.miniAppUrl) },
+  );
+  if (!sent) throw new Error("Could not send pending FaucetPay deposit details to Telegram");
+}
+
+async function startTelegramFaucetPayDeposit(
+  chatId: number,
+  telegramId: number,
+): Promise<void> {
+  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  const { data, error } = await supabase.rpc("begin_telegram_faucetpay_deposit", {
+    p_telegram_id: telegramId,
+  });
+  if (error || !data || typeof data !== "object") {
+    logger.error(
+      { rpc_function: "begin_telegram_faucetpay_deposit", rpc_error_code: error?.code ?? null },
+      "Telegram FaucetPay deposit amount-session RPC failed",
+    );
+    throw new Error("Unable to prepare FaucetPay deposit");
+  }
+  const result = data as Record<string, unknown>;
+  if (result["success"] !== true) {
+    const message = result["code"] === "advertiser_unavailable"
+      ? "An active advertiser account is required to receive Advertising Balance funds."
+      : "FaucetPay deposits could not be started. Please contact FaucetX support.";
+    if (!await sendTelegramMessage(chatId, message)) {
+      throw new Error("Could not send FaucetPay deposit response to Telegram");
+    }
+    return;
+  }
+  if (result["code"] === "pending_exists") {
+    if (
+      typeof result["deposit_id"] !== "string" ||
+      typeof result["numeric_reference"] !== "string" ||
+      !/^\d{8,10}$/.test(result["numeric_reference"])
+    ) throw new Error("Saved FaucetPay deposit details are invalid");
+    await sendTelegramFaucetPayPending(
+      chatId,
+      result["deposit_id"],
+      Number(result["amount_usd"]),
+      result["numeric_reference"],
+    );
+    return;
+  }
+  if (result["code"] !== "amount_session_started") {
+    throw new Error("FaucetPay deposit amount session could not be started");
+  }
+  let settings: Awaited<ReturnType<typeof telegramFaucetPayDepositSettings>>;
+  try {
+    settings = await telegramFaucetPayDepositSettings();
+  } catch (configurationError) {
+    const { error: cancelError } = await supabase.rpc(
+      "cancel_telegram_faucetpay_deposit_session",
+      { p_telegram_id: telegramId },
+    );
+    if (cancelError) logger.error({ rpc_error_code: cancelError.code }, "Could not cancel unusable FaucetPay amount session");
+    throw configurationError;
+  }
+  const minimum = Number(result["minimum_usd"]);
+  const maximum = Number(result["maximum_usd"]);
+  if (minimum !== settings.minimum || maximum !== settings.maximum) {
+    throw new Error("FaucetPay deposit limits changed while starting the deposit");
+  }
+  if (!await sendTelegramMessage(
+    chatId,
+    telegramFaucetPayAmountPrompt(minimum, maximum),
+    { replyMarkup: telegramFaucetPayCancelKeyboard() },
+  )) throw new Error("Could not send FaucetPay amount prompt to Telegram");
+}
+
+async function handleTelegramFaucetPayDepositCallback(
+  chatId: number,
+  telegramId: number,
+  callbackData: string,
+): Promise<boolean> {
+  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  if (callbackData === "wallet_faucetpay_cancel") {
+    const { error } = await supabase.rpc("cancel_telegram_faucetpay_deposit_session", {
+      p_telegram_id: telegramId,
+    });
+    if (error) throw new Error("Could not cancel FaucetPay amount entry");
+    if (!await sendTelegramMessage(chatId, "FaucetPay deposit amount entry cancelled.")) {
+      throw new Error("Could not send cancellation confirmation to Telegram");
+    }
+    return true;
+  }
+  const match = /^wallet_faucetpay_new:([0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/i.exec(callbackData);
+  if (!match) return false;
+  await telegramFaucetPayDepositSettings();
+  const { data, error } = await supabase.rpc("restart_telegram_faucetpay_deposit", {
+    p_telegram_id: telegramId,
+    p_deposit_id: match[1],
+  });
+  if (error || !data || typeof data !== "object") {
+    throw new Error("Could not start a new FaucetPay deposit");
+  }
+  const result = data as Record<string, unknown>;
+  if (result["success"] !== true) {
+    const message = result["code"] === "already_completed"
+      ? "This FaucetPay deposit is already completed. Open Deposit to review the latest request."
+      : result["code"] === "deposit_not_found"
+        ? "This FaucetPay deposit is not available for your account."
+        : "A new FaucetPay deposit could not be started. Please try again.";
+    if (!await sendTelegramMessage(chatId, message)) {
+      throw new Error("Could not send FaucetPay restart result to Telegram");
+    }
+    return true;
+  }
+  const minimum = Number(result["minimum_usd"]);
+  const maximum = Number(result["maximum_usd"]);
+  if (!Number.isFinite(minimum) || minimum <= 0 ||
+      !Number.isFinite(maximum) || maximum < minimum) {
+    throw new Error("FaucetPay deposit limits are invalid");
+  }
+  if (!await sendTelegramMessage(
+    chatId,
+    telegramFaucetPayAmountPrompt(minimum, maximum),
+    { replyMarkup: telegramFaucetPayCancelKeyboard() },
+  )) throw new Error("Could not send FaucetPay amount prompt to Telegram");
+  return true;
+}
+
+async function handleTelegramFaucetPayDepositAmount(
+  chatId: number,
+  telegramId: number,
+  messageText: string,
+): Promise<boolean> {
+  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  const { data: sessionData, error: sessionError } = await supabase.rpc(
+    "get_telegram_faucetpay_deposit_session",
+    { p_telegram_id: telegramId },
+  );
+  if (sessionError || !sessionData || typeof sessionData !== "object") {
+    throw new Error("Could not verify FaucetPay deposit amount conversation");
+  }
+  const session = sessionData as Record<string, unknown>;
+  if (session["success"] !== true || session["awaiting_amount"] !== true) return false;
+  if (/^(?:\/cancel(?:@\w+)?|cancel)$/i.test(messageText)) {
+    const { error } = await supabase.rpc("cancel_telegram_faucetpay_deposit_session", {
+      p_telegram_id: telegramId,
+    });
+    if (error) throw new Error("Could not cancel FaucetPay amount entry");
+    if (!await sendTelegramMessage(chatId, "FaucetPay deposit amount entry cancelled.")) {
+      throw new Error("Could not send cancellation confirmation to Telegram");
+    }
+    return true;
+  }
+  const minimum = Number(session["minimum_usd"]);
+  const maximum = Number(session["maximum_usd"]);
+  const amount = parseTelegramFaucetPayDepositAmount(messageText, minimum, maximum);
+  if (amount === null) {
+    if (!await sendTelegramMessage(
+      chatId,
+      `Enter a valid amount between <b>$${minimum.toFixed(2)}</b> and <b>$${maximum.toFixed(2)}</b> USD, with no more than two decimal places. Send /cancel to stop.`,
+      { replyMarkup: telegramFaucetPayCancelKeyboard() },
+    )) throw new Error("Could not send FaucetPay amount validation message to Telegram");
+    return true;
+  }
+  const settings = await telegramFaucetPayDepositSettings();
+  const { data, error } = await supabase.rpc("create_telegram_faucetpay_deposit", {
+    p_telegram_id: telegramId,
+    p_amount_usd: amount,
+  });
+  if (error || !data || typeof data !== "object") {
+    logger.error(
+      { rpc_function: "create_telegram_faucetpay_deposit", rpc_error_code: error?.code ?? null },
+      "Telegram FaucetPay deposit creation RPC failed",
+    );
+    throw new Error("Could not create FaucetPay deposit");
+  }
+  const result = data as Record<string, unknown>;
+  if (result["success"] !== true) {
+    if (result["code"] === "invalid_amount") {
+      if (!await sendTelegramMessage(
+        chatId,
+        `Enter an amount between <b>$${Number(result["minimum_usd"]).toFixed(2)}</b> and <b>$${Number(result["maximum_usd"]).toFixed(2)}</b> USD.`,
+        { replyMarkup: telegramFaucetPayCancelKeyboard() },
+      )) throw new Error("Could not send updated FaucetPay limits to Telegram");
+      return true;
+    }
+    throw new Error("FaucetPay deposit could not be created");
+  }
+  if (result["code"] === "pending_exists") {
+    if (
+      typeof result["deposit_id"] !== "string" ||
+      typeof result["numeric_reference"] !== "string"
+    ) throw new Error("Pending FaucetPay deposit details are invalid");
+    await sendTelegramFaucetPayPending(
+      chatId,
+      result["deposit_id"],
+      Number(result["amount_usd"]),
+      result["numeric_reference"],
+    );
+    return true;
+  }
+  if (
+    result["code"] !== "created" ||
+    typeof result["deposit_id"] !== "string" ||
+    typeof result["numeric_reference"] !== "string" ||
+    !/^\d{8,10}$/.test(result["numeric_reference"]) ||
+    !Number.isFinite(Number(result["amount_usd"]))
+  ) throw new Error("FaucetPay deposit creation response is invalid");
+  if (!await sendTelegramMessage(
+    chatId,
+    telegramFaucetPayDepositMessage(Number(result["amount_usd"]), result["numeric_reference"]),
+    { replyMarkup: telegramFaucetPayConfirmKeyboard(settings.miniAppUrl, result["deposit_id"]) },
+  )) throw new Error("Could not send FaucetPay deposit confirmation to Telegram");
+  return true;
 }
 
 function telegramCryptoAmountPrompt(minimum: number, maximum: number): string {
@@ -1318,6 +1599,19 @@ router.post("/telegram/webhook", async (req, res) => {
         res.json({ ok: true });
         return;
       }
+      if (
+        callback.data?.startsWith("wallet_faucetpay_") &&
+        callback.message &&
+        isPrivateCallback(callback)
+      ) {
+        await handleTelegramFaucetPayDepositCallback(
+          callback.message.chat.id,
+          callback.from.id,
+          callback.data,
+        );
+        res.json({ ok: true });
+        return;
+      }
       if (await handleTelegramPostAdCallback(callback)) {
         res.json({ ok: true });
         return;
@@ -1388,6 +1682,14 @@ router.post("/telegram/webhook", async (req, res) => {
       await sendTelegramMessage(message.chat.id, adminMenu.text, {
         replyMarkup: adminMenu.replyMarkup,
       });
+      res.json({ ok: true });
+      return;
+    }
+    if (messageText && await handleTelegramFaucetPayDepositAmount(
+      message.chat.id,
+      message.from!.id,
+      messageText,
+    )) {
       res.json({ ok: true });
       return;
     }

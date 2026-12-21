@@ -20,6 +20,12 @@ function notificationMessage(payload: JsonRecord, depositId: string): string {
   const reference = typeof payload["numeric_reference"] === "string"
     ? payload["numeric_reference"]
     : depositId;
+  if (payload["payment_provider"] === "faucetpay") {
+    return "✅ <b>We've received your FaucetPay deposit!</b>\n\n" +
+      `💰 $${amount.toFixed(2)} USD has been credited to your Advertising Balance.\n\n` +
+      `🔖 Deposit Reference: <code>${escapeHtml(reference)}</code>\n\n` +
+      "You can now use this balance to create your advertising campaigns.";
+  }
   return "✅ <b>We've received your deposit.</b>\n\n" +
     `<b>$${amount.toFixed(2)} USD</b> has been credited to your advertising balance.\n\n` +
     `Deposit Reference: <code>${escapeHtml(reference)}</code>${hash}\n\n` +

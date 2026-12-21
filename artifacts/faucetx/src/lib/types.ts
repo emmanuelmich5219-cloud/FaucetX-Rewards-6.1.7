@@ -530,7 +530,13 @@ export interface PlatformSettings {
   bot_crypto_enabled?: boolean;
   bot_crypto_min_deposit_usd?: number;
   bot_crypto_max_deposit_usd?: number;
+  faucetpay_enabled?: boolean;
+  faucetpay_merchant_username?: string | null;
+  faucetpay_pricing_currency?: string;
+  faucetpay_configuration_ready?: boolean;
+  faucetpay_callback_url?: string | null;
   bot_faucetpay_min_deposit_usd?: number;
+  bot_faucetpay_max_deposit_usd?: number;
   bot_card_min_deposit_usd?: number;
   bot_telegram_stars_min_deposit_usd?: number;
   bot_ton_connect_min_deposit_usd?: number;

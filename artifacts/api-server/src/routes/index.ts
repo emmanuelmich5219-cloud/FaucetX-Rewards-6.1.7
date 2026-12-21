@@ -12,6 +12,7 @@ import completeTaskRouter from "./complete-task.js";
 import adsgramCallbackRouter from "./adsgram-callback.js";
 import telegramCampaignNotificationsRouter from "./telegram-campaign-notifications.js";
 import telegramCryptoDepositNotificationsRouter from "./telegram-crypto-deposit-notifications.js";
+import telegramFaucetPayDepositRouter from "./telegram-faucetpay-deposit.js";
 
 const router: IRouter = Router();
 
@@ -28,5 +29,6 @@ router.use(completeTaskRouter);
 router.use(adsgramCallbackRouter);
 router.use(telegramCampaignNotificationsRouter);
 router.use(telegramCryptoDepositNotificationsRouter);
+router.use(telegramFaucetPayDepositRouter);
 
 export default router;

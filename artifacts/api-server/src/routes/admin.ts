@@ -9,6 +9,7 @@ import {
   telegramBotDepositSettingKeys,
   validateTelegramBotDepositSettings,
 } from "../lib/telegram-bot-deposit-settings.js";
+import { faucetPayMerchantUsername } from "../lib/faucetpay.js";
 
 const router: IRouter = Router();
 
@@ -31,7 +32,37 @@ const READONLY_FIELDS = new Set([
   "created_at",
   "updated_at",
   "telegram_channel_min_budget_usd",
+  "faucetpay_configuration_ready",
+  "faucetpay_callback_url",
 ]);
+
+function adminPlatformSettings(settings: Record<string, unknown>): Record<string, unknown> {
+  let callbackUrl: string | null = null;
+  const apiUrl = process.env["PUBLIC_API_URL"];
+  if (apiUrl) {
+    try {
+      const parsed = new URL(apiUrl);
+      if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
+        callbackUrl = `${parsed.origin}/api/advertiser/faucetpay-ipn`;
+      }
+    } catch {
+      callbackUrl = null;
+    }
+  }
+  const merchant = faucetPayMerchantUsername(
+    process.env["FAUCETPAY_MERCHANT_USERNAME"] || settings["faucetpay_merchant_username"],
+  );
+  return {
+    ...sanitizeAdminPlatformSettings(settings),
+    faucetpay_configuration_ready: Boolean(
+      settings["faucetpay_enabled"] === true &&
+      merchant &&
+      callbackUrl &&
+      settings["faucetpay_pricing_currency"] === "USDT",
+    ),
+    faucetpay_callback_url: callbackUrl,
+  };
+}
 const DAILY_MISSION_BOOLEAN_SETTINGS = new Set([
   "daily_missions_enabled",
   "daily_channel_visit_enabled",
@@ -595,7 +626,7 @@ router.put("/admin/settings", async (req: Request, res: Response) => {
     if (telegramBotDepositSettingKeys.some((key) => key in payload)) {
       const { data: current, error: settingsError } = await admin
         .from("platform_settings")
-        .select("bot_crypto_enabled,bot_crypto_min_deposit_usd,bot_crypto_max_deposit_usd,bot_faucetpay_min_deposit_usd,bot_card_min_deposit_usd,bot_telegram_stars_min_deposit_usd,bot_ton_connect_min_deposit_usd")
+        .select("bot_crypto_enabled,bot_crypto_min_deposit_usd,bot_crypto_max_deposit_usd,faucetpay_enabled,faucetpay_merchant_username,faucetpay_pricing_currency,bot_faucetpay_min_deposit_usd,bot_faucetpay_max_deposit_usd,bot_card_min_deposit_usd,bot_telegram_stars_min_deposit_usd,bot_ton_connect_min_deposit_usd")
         .eq("id", 1)
         .single();
       if (settingsError || !current) {
@@ -604,6 +635,17 @@ router.put("/admin/settings", async (req: Request, res: Response) => {
       const validationError = validateTelegramBotDepositSettings(payload, current);
       if (validationError) {
         throw Object.assign(new Error(validationError), { status: 400 });
+      }
+      const nextFaucetPayEnabled = typeof payload["faucetpay_enabled"] === "boolean"
+        ? payload["faucetpay_enabled"]
+        : current.faucetpay_enabled;
+      const nextFaucetPayMerchant = faucetPayMerchantUsername(
+        process.env["FAUCETPAY_MERCHANT_USERNAME"] ||
+          payload["faucetpay_merchant_username"] ||
+          current.faucetpay_merchant_username,
+      );
+      if (nextFaucetPayEnabled && !nextFaucetPayMerchant) {
+        throw Object.assign(new Error("Configure a valid FaucetPay merchant username before enabling deposits"), { status: 400 });
       }
     }
 
@@ -869,7 +911,7 @@ router.put("/admin/settings", async (req: Request, res: Response) => {
       });
     }
 
-    res.json({ success: true, settings: sanitizeAdminPlatformSettings(fresh) });
+    res.json({ success: true, settings: adminPlatformSettings(fresh) });
   } catch (err) {
     handleError(res, err);
   }
@@ -1279,7 +1321,7 @@ router.get("/admin/settings", async (req: Request, res: Response) => {
       throw Object.assign(new Error("Settings not found"), { status: 404 });
     }
 
-    res.json({ settings: sanitizeAdminPlatformSettings(data) });
+    res.json({ settings: adminPlatformSettings(data) });
   } catch (err) {
     handleError(res, err);
   }

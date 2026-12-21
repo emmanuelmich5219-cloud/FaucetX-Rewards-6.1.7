@@ -1027,7 +1027,20 @@ function EconomyTab() {
         {field('bot_crypto_min_deposit_usd', 'Crypto Minimum (USD)', { step: 0.01, min: 0.01 })}
         {field('bot_crypto_max_deposit_usd', 'Crypto Maximum (USD)', { step: 0.01, min: 0.01 })}
         <p className="text-xs leading-5 text-muted">
-          FaucetPay, Card, Telegram Stars and TON Connect remain unavailable until their payment integrations are implemented.
+          FaucetPay is settled only after server-side verification with FaucetPay. Pricing uses USDT as a USD equivalent (1 USDT ≈ 1 USD); confirm that pricing basis with your approved FaucetPay merchant account before enabling deposits.
+        </p>
+        {field('faucetpay_enabled', 'FaucetPay Deposits Enabled', { type: 'toggle' })}
+        {field('faucetpay_merchant_username', 'FaucetPay Merchant Username', { type: 'text', placeholder: 'Approved merchant username' })}
+        {field('bot_faucetpay_min_deposit_usd', 'FaucetPay Minimum (USD)', { step: 0.01, min: 0.01 })}
+        {field('bot_faucetpay_max_deposit_usd', 'FaucetPay Maximum (USD)', { step: 0.01, min: 0.01 })}
+        {field('faucetpay_pricing_currency', 'FaucetPay Pricing Currency', { type: 'text', placeholder: 'USDT' })}
+        <p className="text-xs leading-5 text-muted">
+          Configuration status: {draft.faucetpay_configuration_ready ? 'Ready' : 'Not ready'}.
+          {' '}Callback URL: {draft.faucetpay_callback_url || 'Set PUBLIC_API_URL in the API environment to display this URL.'}
+          {' '}The merchant username environment variable overrides this setting.
+        </p>
+        <p className="text-xs leading-5 text-muted">
+          Card, Telegram Stars and TON Connect remain unavailable until their payment integrations are implemented.
         </p>
       </Section>
 

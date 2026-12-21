@@ -141,6 +141,34 @@ the configured Mini App URL is used. Hosted-checkout navigation and return
 behavior must still be verified on the supported Telegram clients before
 claiming a consistent in-app experience.
 
+FaucetPay Advertising Balance deposits require migration
+`20261220132000_faucetpay_advertising_deposits.sql` in addition to the prior
+numeric-reference migration. Apply the migrations before deploying the API and
+Mini App. Set the server-only `FAUCETPAY_MERCHANT_USERNAME` to the approved
+merchant username and set `PUBLIC_API_URL` to the HTTPS origin that serves the
+API. `FAUCETPAY_BASE_URL` is optional and must remain the official
+`https://faucetpay.io` host. No FaucetPay API key or callback secret is used by
+the token-verification flow.
+
+The Admin → Bot Deposit Methods section controls FaucetPay enablement, username,
+limits and the USDT pricing currency. The displayed callback URL must be entered
+in the FaucetPay merchant dashboard as
+`https://<PUBLIC_API_URL>/api/advertiser/faucetpay-ipn`. The Mini App prepares
+a short-lived, single-use server checkout handoff; the handoff submits the
+official Merchant API form from the external browser. Balance settlement occurs
+only after the callback token is checked against FaucetPay's
+`/merchant/get-payment/{token}` endpoint.
+
+FaucetPay's published API documentation available during implementation did
+not confirm that USD pricing or the exact Merchant API verification response
+shape is supported. This integration prices in USDT and treats 1 USDT as a
+1 USD-equivalent; confirm this with FaucetPay merchant support/dashboard and
+verify the actual verification response fields before enabling the provider.
+Complete a real low-value end-to-end payment and confirm callback delivery,
+settlement and Telegram notification before treating this payment method as
+production-ready. Late verified callbacks still settle deposits locally marked
+expired; expiration does not discard a legitimate payment.
+
 If the UI reports `new row violates row-level security policy`, the advertiser
 task policies have not been applied. If it reports `function
 set_task_verification_secrets(...) does not exist`, the secure verification
