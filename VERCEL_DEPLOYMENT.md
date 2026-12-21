@@ -96,6 +96,11 @@ of shell history, logs, and frontend configuration. Do not enable the reaction
 mission's admin readiness setting until the existing webhook and bot channel
 permissions have been verified.
 
+Telegram Stars deposits also require `pre_checkout_query` and `message` in
+`allowed_updates` (successful payments arrive as messages). Preserve all
+existing update types and append these types when updating a registered
+webhook. Do not expose the webhook secret or bot token.
+
 Only when the webhook is not registered, configure the existing endpoint with:
 
 ```bash
@@ -106,7 +111,8 @@ curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
 
 For a registered webhook, do not copy this example as-is. If updating
 `allowed_updates`, submit the existing URL and secret unchanged and include the
-complete current update list plus `message_reaction`.
+complete current update list plus `message_reaction`, `pre_checkout_query`, and
+`message`.
 
 ### 3. Apply Supabase migrations
 Vercel deployment does not apply database migrations. From a machine with the
@@ -168,6 +174,27 @@ Complete a real low-value end-to-end payment and confirm callback delivery,
 settlement and Telegram notification before treating this payment method as
 production-ready. Late verified callbacks still settle deposits locally marked
 expired; expiration does not discard a legitimate payment.
+
+Telegram Stars Advertising Balance deposits require
+`20261221120000_telegram_stars_advertising_deposits.sql`. Apply it before
+deploying the API and Mini App. The migration stores provider settings,
+deposit ownership, invoice snapshots, payment charges, and settlement data
+server-side; it does not require another payment-provider secret. Keep
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, and `SUPABASE_SERVICE_ROLE_KEY`
+server-only, and confirm `telegram_mini_app_url` is the current HTTPS Mini App
+URL. Existing deployments must update Telegram `allowed_updates` to include
+`pre_checkout_query` and `message` without removing any currently registered
+types. The Admin → Bot Deposit Methods section controls Stars enablement, rate,
+and deposit limits. Stars deposits remain disabled until an administrator
+configures a valid conversion rate and enables the method. Verify native
+`openInvoice` behavior on supported Telegram clients and a real end-to-end
+payment before enabling production deposits. Do not treat frontend checkout
+callbacks as payment confirmation; only the authenticated Telegram webhook
+settles a deposit. This migration depends on
+`20261215100000_telegram_crypto_deposit_checkout.sql` and
+`20261219100000_telegram_crypto_deposit_replacements_and_references.sql`, so
+apply the full migration history with `supabase db push` rather than applying
+the Stars migration in isolation.
 
 If the UI reports `new row violates row-level security policy`, the advertiser
 task policies have not been applied. If it reports `function

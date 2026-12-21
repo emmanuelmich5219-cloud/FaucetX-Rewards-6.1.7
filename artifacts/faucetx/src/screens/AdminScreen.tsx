@@ -1040,7 +1040,14 @@ function EconomyTab() {
           {' '}The merchant username environment variable overrides this setting.
         </p>
         <p className="text-xs leading-5 text-muted">
-          Card, Telegram Stars and TON Connect remain unavailable until their payment integrations are implemented.
+          Telegram Stars use Telegram-native XTR checkout. Set and verify the conversion rate before enabling; changing it affects only invoices not yet created.
+        </p>
+        {field('telegram_stars_enabled', 'Telegram Stars Deposits Enabled', { type: 'toggle' })}
+        {field('telegram_stars_per_usd', 'Telegram Stars per USD', { step: 0.0001, min: 0.0001, max: 1000000 })}
+        {field('bot_telegram_stars_min_deposit_usd', 'Telegram Stars Minimum (USD)', { step: 0.01, min: 0.01 })}
+        {field('bot_telegram_stars_max_deposit_usd', 'Telegram Stars Maximum (USD)', { step: 0.01, min: 0.01 })}
+        <p className="text-xs leading-5 text-muted">
+          Card and TON Connect remain unavailable until their payment integrations are implemented.
         </p>
       </Section>
 

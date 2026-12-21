@@ -160,9 +160,7 @@ test("deposit prompt has exactly five vertically stacked methods with unique cal
 
 test("FaucetPay starts its deposit flow while unsupported non-Crypto methods remain informational", async () => {
   const expectedMethods = [
-    ["wallet_deposit_faucetpay", "FaucetPay"],
     ["wallet_deposit_card", "💳 Card"],
-    ["wallet_deposit_telegram_star", "⭐ Telegram Star"],
     ["wallet_deposit_ton_connect", "💎 TON Connect"],
   ] as const;
   let profileLookups = 0;
@@ -187,6 +185,12 @@ test("FaucetPay starts its deposit flow while unsupported non-Crypto methods rem
     reader,
   );
   assert.deepEqual(faucetPay, { handled: true, action: "start_faucetpay_deposit" });
+  const stars = await telegramWalletDepositCallbackReply(
+    7654321,
+    "wallet_deposit_telegram_star",
+    reader,
+  );
+  assert.deepEqual(stars, { handled: true, action: "start_telegram_stars_deposit" });
   for (const [callback, label] of expectedMethods.slice(1)) {
     const result = await telegramWalletDepositCallbackReply(7654321, callback, reader);
     assert.equal(result.handled, true);
@@ -195,7 +199,7 @@ test("FaucetPay starts its deposit flow while unsupported non-Crypto methods rem
       assert.match(result.text, /being prepared and will be configured soon/);
     }
   }
-  assert.equal(profileLookups, 4);
+  assert.equal(profileLookups, 3);
 });
 
 test("Crypto deposit callback is explicitly delegated to the complete bot deposit flow", async () => {

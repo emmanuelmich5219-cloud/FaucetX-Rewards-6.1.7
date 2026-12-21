@@ -26,6 +26,17 @@ function notificationMessage(payload: JsonRecord, depositId: string): string {
       `🔖 Deposit Reference: <code>${escapeHtml(reference)}</code>\n\n` +
       "You can now use this balance to create your advertising campaigns.";
   }
+  if (payload["payment_provider"] === "telegram_stars") {
+    const starsAmount = Number(payload["stars_amount"]);
+    if (!Number.isSafeInteger(starsAmount) || starsAmount < 1) {
+      throw new Error("Telegram Stars notification amount is invalid");
+    }
+    return "✅ <b>We've received your Telegram Stars deposit!</b>\n\n" +
+      `$${amount.toFixed(2)} USD has been credited to your advertising balance.\n\n` +
+      `Deposit Reference: <code>${escapeHtml(reference)}</code>\n\n` +
+      `Telegram Stars Paid: <b>${starsAmount}</b>\n\n` +
+      "You can now use this balance to create your advertising campaigns.";
+  }
   return "✅ <b>We've received your deposit.</b>\n\n" +
     `<b>$${amount.toFixed(2)} USD</b> has been credited to your advertising balance.\n\n` +
     `Deposit Reference: <code>${escapeHtml(reference)}</code>${hash}\n\n` +

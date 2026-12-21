@@ -29,6 +29,7 @@ import type { AppView } from './lib/types';
 import { AnimatePresence, motion } from 'framer-motion';
 import { CryptoDepositScreen } from './screens/CryptoDepositScreen';
 import { FaucetPayDepositScreen } from './screens/FaucetPayDepositScreen';
+import { TelegramStarsDepositScreen } from './screens/TelegramStarsDepositScreen';
 
 function AppContent() {
   const { profile, loading, settings, authError, isInTelegram } = useAuth();
@@ -55,6 +56,9 @@ function AppContent() {
   const faucetPayDepositPathMarker = '/ad-deposit/faucetpay/';
   const faucetPayDepositPathIndex = window.location.pathname.lastIndexOf(faucetPayDepositPathMarker);
   const isFaucetPayDepositPath = faucetPayDepositPathIndex >= 0;
+  const telegramStarsDepositPathMarker = '/ad-deposit/telegram-stars/';
+  const telegramStarsDepositPathIndex = window.location.pathname.lastIndexOf(telegramStarsDepositPathMarker);
+  const isTelegramStarsDepositPath = telegramStarsDepositPathIndex >= 0;
 
   if (loading) {
     return (
@@ -97,6 +101,18 @@ function AppContent() {
       referenceId = '';
     }
     return <FaucetPayDepositScreen referenceId={referenceId} />;
+  }
+  if (isTelegramStarsDepositPath) {
+    const rawReferenceId = window.location.pathname
+      .slice(telegramStarsDepositPathIndex + telegramStarsDepositPathMarker.length)
+      .replace(/\/+$/, '');
+    let referenceId = rawReferenceId;
+    try {
+      referenceId = decodeURIComponent(rawReferenceId);
+    } catch {
+      referenceId = '';
+    }
+    return <TelegramStarsDepositScreen referenceId={referenceId} />;
   }
 
   if (!profile) {

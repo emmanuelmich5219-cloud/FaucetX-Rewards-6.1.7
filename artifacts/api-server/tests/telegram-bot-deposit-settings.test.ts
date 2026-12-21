@@ -12,7 +12,10 @@ const defaults = {
   bot_faucetpay_min_deposit_usd: 1,
   bot_faucetpay_max_deposit_usd: 10_000,
   bot_card_min_deposit_usd: 1,
+  telegram_stars_enabled: false,
+  telegram_stars_per_usd: null,
   bot_telegram_stars_min_deposit_usd: 1,
+  bot_telegram_stars_max_deposit_usd: 10_000,
   bot_ton_connect_min_deposit_usd: 1,
 };
 
@@ -62,5 +65,24 @@ test("FaucetPay settings validate enablement, merchant username, currency, and d
   }, defaults) ?? "", /must be USDT/);
   assert.match(validateTelegramBotDepositSettings({
     bot_faucetpay_max_deposit_usd: 0.99,
+  }, defaults) ?? "", /greater than or equal/);
+});
+
+test("Telegram Stars settings require a bounded conversion rate and valid limits before enablement", () => {
+  assert.equal(validateTelegramBotDepositSettings({
+    telegram_stars_enabled: true,
+    telegram_stars_per_usd: 100,
+    bot_telegram_stars_min_deposit_usd: 1,
+    bot_telegram_stars_max_deposit_usd: 1_000,
+  }, defaults), null);
+  assert.match(validateTelegramBotDepositSettings({
+    telegram_stars_enabled: true,
+    telegram_stars_per_usd: null,
+  }, defaults) ?? "", /conversion rate/);
+  assert.match(validateTelegramBotDepositSettings({
+    telegram_stars_per_usd: 1_000_001,
+  }, defaults) ?? "", /telegram_stars_per_usd/);
+  assert.match(validateTelegramBotDepositSettings({
+    bot_telegram_stars_max_deposit_usd: 0.99,
   }, defaults) ?? "", /greater than or equal/);
 });

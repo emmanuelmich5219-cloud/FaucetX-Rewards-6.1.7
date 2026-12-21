@@ -8,7 +8,10 @@ export const telegramBotDepositSettingKeys = [
   "bot_faucetpay_min_deposit_usd",
   "bot_faucetpay_max_deposit_usd",
   "bot_card_min_deposit_usd",
+  "telegram_stars_enabled",
+  "telegram_stars_per_usd",
   "bot_telegram_stars_min_deposit_usd",
+  "bot_telegram_stars_max_deposit_usd",
   "bot_ton_connect_min_deposit_usd",
 ] as const;
 
@@ -28,6 +31,24 @@ export function validateTelegramBotDepositSettings(
     }
     if (key === "faucetpay_enabled") {
       if (typeof value !== "boolean") return "faucetpay_enabled must be a boolean";
+      continue;
+    }
+    if (key === "telegram_stars_enabled") {
+      if (typeof value !== "boolean") return "telegram_stars_enabled must be a boolean";
+      continue;
+    }
+    if (key === "telegram_stars_per_usd") {
+      if (value === null && merged["telegram_stars_enabled"] !== true) continue;
+      if (value === null) {
+        return "Set a valid Telegram Stars conversion rate before enabling deposits";
+      }
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        value <= 0 ||
+        value > 1_000_000 ||
+        Number(value.toFixed(4)) !== value
+      ) return "telegram_stars_per_usd must be greater than zero and at most 1,000,000 with no more than four decimal places";
       continue;
     }
     if (key === "faucetpay_merchant_username") {
@@ -73,6 +94,24 @@ export function validateTelegramBotDepositSettings(
     faucetPayMaximum < faucetPayMinimum
   ) {
     return "FaucetPay maximum deposit must be greater than or equal to the FaucetPay minimum deposit";
+  }
+  const starsMinimum = merged["bot_telegram_stars_min_deposit_usd"];
+  const starsMaximum = merged["bot_telegram_stars_max_deposit_usd"];
+  if (
+    typeof starsMinimum !== "number" ||
+    typeof starsMaximum !== "number" ||
+    !Number.isFinite(starsMinimum) ||
+    !Number.isFinite(starsMaximum) ||
+    starsMaximum < starsMinimum
+  ) {
+    return "Telegram Stars maximum deposit must be greater than or equal to its minimum deposit";
+  }
+  if (merged["telegram_stars_enabled"] === true) {
+    const starsRate = merged["telegram_stars_per_usd"];
+    if (typeof starsRate !== "number" || !Number.isFinite(starsRate) ||
+        starsRate <= 0 || starsRate > 1_000_000) {
+      return "Set a valid Telegram Stars conversion rate before enabling deposits";
+    }
   }
   return null;
 }

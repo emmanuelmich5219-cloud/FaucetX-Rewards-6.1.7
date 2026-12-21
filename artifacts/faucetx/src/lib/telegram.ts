@@ -60,6 +60,10 @@ declare global {
         showPopup?: (params: Record<string, unknown>, callback: (id: string) => void) => void;
         openLink?: (url: string) => void;
         openTelegramLink?: (url: string) => void;
+        openInvoice?: (
+          url: string,
+          callback?: (status: 'paid' | 'cancelled' | 'failed') => void,
+        ) => void;
         setBottomBarColor?: (color: string) => void;
       };
     };

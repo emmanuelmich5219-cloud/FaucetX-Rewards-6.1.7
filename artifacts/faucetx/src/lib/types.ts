@@ -538,7 +538,10 @@ export interface PlatformSettings {
   bot_faucetpay_min_deposit_usd?: number;
   bot_faucetpay_max_deposit_usd?: number;
   bot_card_min_deposit_usd?: number;
+  telegram_stars_enabled?: boolean;
+  telegram_stars_per_usd?: number | null;
   bot_telegram_stars_min_deposit_usd?: number;
+  bot_telegram_stars_max_deposit_usd?: number;
   bot_ton_connect_min_deposit_usd?: number;
   platform_fee_percent: number;
   telegram_channel_global_cpc_usd: number;

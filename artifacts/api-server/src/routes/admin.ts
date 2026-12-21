@@ -626,7 +626,7 @@ router.put("/admin/settings", async (req: Request, res: Response) => {
     if (telegramBotDepositSettingKeys.some((key) => key in payload)) {
       const { data: current, error: settingsError } = await admin
         .from("platform_settings")
-        .select("bot_crypto_enabled,bot_crypto_min_deposit_usd,bot_crypto_max_deposit_usd,faucetpay_enabled,faucetpay_merchant_username,faucetpay_pricing_currency,bot_faucetpay_min_deposit_usd,bot_faucetpay_max_deposit_usd,bot_card_min_deposit_usd,bot_telegram_stars_min_deposit_usd,bot_ton_connect_min_deposit_usd")
+        .select("bot_crypto_enabled,bot_crypto_min_deposit_usd,bot_crypto_max_deposit_usd,faucetpay_enabled,faucetpay_merchant_username,faucetpay_pricing_currency,bot_faucetpay_min_deposit_usd,bot_faucetpay_max_deposit_usd,bot_card_min_deposit_usd,telegram_stars_enabled,telegram_stars_per_usd,bot_telegram_stars_min_deposit_usd,bot_telegram_stars_max_deposit_usd,bot_ton_connect_min_deposit_usd")
         .eq("id", 1)
         .single();
       if (settingsError || !current) {

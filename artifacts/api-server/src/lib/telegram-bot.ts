@@ -4,6 +4,55 @@ const BASE_URL = `https://api.telegram.org/bot${BOT_TOKEN}`;
 type InlineKeyboardMarkup = { inline_keyboard: Array<Array<Record<string, unknown>>> };
 type ReplyKeyboardMarkup = { keyboard: string[][]; resize_keyboard: true; is_persistent: true };
 
+export async function createTelegramStarsInvoiceLink(
+  body: Record<string, unknown>,
+): Promise<string> {
+  if (!BOT_TOKEN) throw new Error("Telegram bot is not configured.");
+  const response = await fetch(`${BASE_URL}/createInvoiceLink`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(8_000),
+  });
+  const payload = await response.json().catch(() => null) as {
+    ok?: boolean;
+    result?: unknown;
+    description?: string;
+  } | null;
+  if (!response.ok || payload?.ok !== true || typeof payload.result !== "string") {
+    throw new Error(
+      typeof payload?.description === "string"
+        ? payload.description.slice(0, 300)
+        : "Telegram could not create the Stars invoice link.",
+    );
+  }
+  return payload.result;
+}
+
+export async function answerTelegramPreCheckoutQuery(
+  queryId: string,
+  ok: boolean,
+  errorMessage?: string,
+): Promise<boolean> {
+  if (!BOT_TOKEN) return false;
+  try {
+    const response = await fetch(`${BASE_URL}/answerPreCheckoutQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        pre_checkout_query_id: queryId,
+        ok,
+        ...(ok || !errorMessage ? {} : { error_message: errorMessage.slice(0, 200) }),
+      }),
+      signal: AbortSignal.timeout(3_000),
+    });
+    const payload = await response.json().catch(() => null) as { ok?: boolean } | null;
+    return response.ok && payload?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
 async function telegramRequest<T>(method: string, body: Record<string, unknown>): Promise<T | null> {
   if (!BOT_TOKEN) {
     console.warn("TELEGRAM_BOT_TOKEN is not set — skipping Telegram request");
