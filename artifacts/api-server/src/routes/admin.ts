@@ -10,6 +10,11 @@ import {
   validateTelegramBotDepositSettings,
 } from "../lib/telegram-bot-deposit-settings.js";
 import { faucetPayMerchantUsername } from "../lib/faucetpay.js";
+import {
+  tonConnectDepositSettingKeys,
+  validateTonConnectDepositSettings,
+} from "../lib/ton-connect-deposit-settings.js";
+import { normalizeTonAddress } from "../lib/ton-connect-deposit.js";
 
 const router: IRouter = Router();
 
@@ -34,6 +39,9 @@ const READONLY_FIELDS = new Set([
   "telegram_channel_min_budget_usd",
   "faucetpay_configuration_ready",
   "faucetpay_callback_url",
+  "ton_connect_configuration_ready",
+  "ton_connect_monitoring_status",
+  "ton_connect_usdt_jetton_master",
 ]);
 
 function adminPlatformSettings(settings: Record<string, unknown>): Record<string, unknown> {
@@ -52,6 +60,11 @@ function adminPlatformSettings(settings: Record<string, unknown>): Record<string
   const merchant = faucetPayMerchantUsername(
     process.env["FAUCETPAY_MERCHANT_USERNAME"] || settings["faucetpay_merchant_username"],
   );
+  const tonConnectConfigured = Boolean(
+    typeof settings["ton_connect_treasury_address"] === "string" &&
+    settings["ton_connect_treasury_address"] &&
+    process.env["TONCENTER_API_KEY"],
+  );
   return {
     ...sanitizeAdminPlatformSettings(settings),
     faucetpay_configuration_ready: Boolean(
@@ -61,6 +74,9 @@ function adminPlatformSettings(settings: Record<string, unknown>): Record<string
       settings["faucetpay_pricing_currency"] === "USDT",
     ),
     faucetpay_callback_url: callbackUrl,
+    ton_connect_configuration_ready: tonConnectConfigured,
+    ton_connect_monitoring_status: process.env["TONCENTER_API_KEY"] ? "configured" : "not_configured",
+    ton_connect_usdt_jetton_master: "EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs",
   };
 }
 const DAILY_MISSION_BOOLEAN_SETTINGS = new Set([
@@ -646,6 +662,28 @@ router.put("/admin/settings", async (req: Request, res: Response) => {
       );
       if (nextFaucetPayEnabled && !nextFaucetPayMerchant) {
         throw Object.assign(new Error("Configure a valid FaucetPay merchant username before enabling deposits"), { status: 400 });
+      }
+    }
+    if (tonConnectDepositSettingKeys.some((key) => key in payload)) {
+      const { data: current, error: settingsError } = await admin
+        .from("platform_settings")
+        .select("*")
+        .eq("id", 1)
+        .single();
+      if (settingsError || !current) {
+        throw Object.assign(new Error("Could not load current TON Connect settings"), { status: 500 });
+      }
+      const currentSettings: Record<string, unknown> = Object.assign({}, current);
+      const validationError = validateTonConnectDepositSettings(payload, currentSettings, {
+        tonCenterApiKeyPresent: Boolean(process.env["TONCENTER_API_KEY"]),
+      });
+      if (validationError) {
+        throw Object.assign(new Error(validationError), { status: 400 });
+      }
+      const treasury = payload["ton_connect_treasury_address"] ??
+        currentSettings["ton_connect_treasury_address"];
+      if (typeof treasury === "string" && treasury.trim()) {
+        payload["ton_connect_treasury_address"] = normalizeTonAddress(treasury.trim());
       }
     }
 

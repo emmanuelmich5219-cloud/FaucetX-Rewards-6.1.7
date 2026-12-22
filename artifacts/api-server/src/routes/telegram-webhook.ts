@@ -62,6 +62,10 @@ import {
   telegramStarsPendingMessage,
 } from "../lib/telegram-stars-deposit.js";
 import {
+  telegramTonConnectDepositKeyboard,
+  telegramTonConnectDepositMessage,
+} from "../lib/telegram-ton-connect-deposit.js";
+import {
   TELEGRAM_CRYPTO_PAYMENT_LIFETIME_MS,
   reconcileTelegramCryptoDeposit,
   telegramCryptoDepositInvoiceCreatedAt,
@@ -510,6 +514,21 @@ async function sendTelegramWalletDepositCallback(
     }
     return;
   }
+  if ("action" in response && response.action === "start_ton_connect_deposit") {
+    try {
+      await startTelegramTonConnectDeposit(chatId, telegramId);
+    } catch (error) {
+      logger.error(
+        { error: error instanceof Error ? error.message : "unknown" },
+        "Telegram TON Connect deposit entry could not be started",
+      );
+      if (!await sendTelegramMessage(
+        chatId,
+        "TON Connect deposits are temporarily unavailable. Please try again later.",
+      )) throw new Error("Could not send TON Connect availability message");
+    }
+    return;
+  }
   if ("text" in response) await sendTelegramMessage(chatId, response.text);
 }
 
@@ -767,6 +786,41 @@ async function handleTelegramFaucetPayDepositAmount(
     { replyMarkup: telegramFaucetPayConfirmKeyboard(settings.miniAppUrl, result["deposit_id"]) },
   )) throw new Error("Could not send FaucetPay deposit confirmation to Telegram");
   return true;
+}
+
+async function startTelegramTonConnectDeposit(chatId: number, telegramId: number): Promise<void> {
+  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  const { data, error } = await supabase.rpc("begin_telegram_ton_connect_deposit", {
+    p_telegram_id: telegramId,
+  });
+  if (error || !data || typeof data !== "object") {
+    throw new Error("Could not start TON Connect deposit");
+  }
+  const result = data as Record<string, unknown>;
+  if (result["success"] !== true) {
+    if (result["code"] === "provider_disabled") {
+      if (!await sendTelegramMessage(chatId, "TON Connect deposits are currently unavailable.")) {
+        throw new Error("Could not send TON Connect availability message");
+      }
+      return;
+    }
+    throw new Error("TON Connect deposit is not available for this account");
+  }
+  if (
+    typeof result["deposit_id"] !== "string" ||
+    typeof result["numeric_reference"] !== "string" ||
+    !/^\d{10}$/.test(result["numeric_reference"]) ||
+    !Number.isFinite(Number(result["amount_usd"]))
+  ) throw new Error("TON Connect deposit details are invalid");
+  const miniAppUrl = await configuredMiniAppUrl();
+  if (!await sendTelegramMessage(
+    chatId,
+    telegramTonConnectDepositMessage(
+      Number(result["amount_usd"]),
+      result["numeric_reference"],
+    ),
+    { replyMarkup: telegramTonConnectDepositKeyboard(miniAppUrl, result["deposit_id"]) },
+  )) throw new Error("Could not send TON Connect deposit message");
 }
 
 async function startTelegramStarsDeposit(chatId: number, telegramId: number): Promise<void> {

@@ -543,6 +543,18 @@ export interface PlatformSettings {
   bot_telegram_stars_min_deposit_usd?: number;
   bot_telegram_stars_max_deposit_usd?: number;
   bot_ton_connect_min_deposit_usd?: number;
+  ton_connect_enabled?: boolean;
+  ton_usdt_enabled?: boolean;
+  ton_native_enabled?: boolean;
+  ton_connect_min_deposit_usd?: number;
+  ton_connect_max_deposit_usd?: number;
+  ton_connect_pending_expiry_minutes?: number;
+  ton_connect_quote_validity_minutes?: number;
+  ton_connect_usdt_usd_rate?: number;
+  ton_connect_treasury_address?: string | null;
+  ton_connect_configuration_ready?: boolean;
+  ton_connect_monitoring_status?: string;
+  ton_connect_usdt_jetton_master?: string;
   platform_fee_percent: number;
   telegram_channel_global_cpc_usd: number;
   telegram_channel_user_reward_usd: number;

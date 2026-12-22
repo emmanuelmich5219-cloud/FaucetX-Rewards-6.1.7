@@ -30,6 +30,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { CryptoDepositScreen } from './screens/CryptoDepositScreen';
 import { FaucetPayDepositScreen } from './screens/FaucetPayDepositScreen';
 import { TelegramStarsDepositScreen } from './screens/TelegramStarsDepositScreen';
+import { TonConnectDepositScreen } from './screens/TonConnectDepositScreen';
 
 function AppContent() {
   const { profile, loading, settings, authError, isInTelegram } = useAuth();
@@ -59,6 +60,9 @@ function AppContent() {
   const telegramStarsDepositPathMarker = '/ad-deposit/telegram-stars/';
   const telegramStarsDepositPathIndex = window.location.pathname.lastIndexOf(telegramStarsDepositPathMarker);
   const isTelegramStarsDepositPath = telegramStarsDepositPathIndex >= 0;
+  const tonConnectDepositPathMarker = '/ad-deposit/ton-connect/';
+  const tonConnectDepositPathIndex = window.location.pathname.lastIndexOf(tonConnectDepositPathMarker);
+  const isTonConnectDepositPath = tonConnectDepositPathIndex >= 0;
 
   if (loading) {
     return (
@@ -113,6 +117,18 @@ function AppContent() {
       referenceId = '';
     }
     return <TelegramStarsDepositScreen referenceId={referenceId} />;
+  }
+  if (isTonConnectDepositPath) {
+    const rawReferenceId = window.location.pathname
+      .slice(tonConnectDepositPathIndex + tonConnectDepositPathMarker.length)
+      .replace(/\/+$/, '');
+    let referenceId = rawReferenceId;
+    try {
+      referenceId = decodeURIComponent(rawReferenceId);
+    } catch {
+      referenceId = '';
+    }
+    return <TonConnectDepositScreen referenceId={referenceId} />;
   }
 
   if (!profile) {

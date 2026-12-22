@@ -24,7 +24,8 @@ SUPABASE_SERVICE_ROLE_KEY=<Supabase service-role key>
 FAUCETX_INTERNAL_SERVICE_SECRET=<same random secret configured for telegram-channel-campaign>
 TELEGRAM_BOT_TOKEN=<Telegram bot token>
 TELEGRAM_WEBHOOK_SECRET=<random webhook secret>
-CRON_SECRET=<random secret used by Vercel Cron>
+CRON_SECRET=<random secret shared with external worker schedulers>
+TONCENTER_API_KEY=<server-only TON Center Mainnet key>
 PUBLIC_APP_URL=https://<your Mini App URL>
 MONETAG_POSTBACK_SECRET=<long random value>
 OFFERWALLME_PUBLIC_API_KEY=<Offerwall.me placement public API key>
@@ -135,10 +136,12 @@ Telegram Bot Crypto deposits require
 the flow. It adds Bot Deposit Methods settings, private amount-entry state and
 order ownership mappings, plus the notification outbox, while reusing
 `advertiser_deposits` and `credit_advertiser_deposit`. Configure `CRON_SECRET`
-for the Vercel notification retry schedule; Vercel Cron must run at least
-once per minute for the configured schedule. Notification retries never repeat
-the balance credit, though Telegram delivery can be duplicated if Telegram
-accepts a message and the worker loses the response before recording delivery.
+for an external scheduler; Vercel Cron is not configured for this Hobby
+deployment. Configure the Telegram campaign notification scheduler described
+in [telegram-campaign-notification-scheduler.md](./docs/telegram-campaign-notification-scheduler.md)
+to run every five minutes. Notification retries never repeat the balance
+credit, though Telegram delivery can be duplicated if Telegram accepts a
+message and the worker loses the response before recording delivery.
 Keep `NOWPAYMENTS_API_KEY`,
 `NOWPAYMENTS_IPN_SECRET`, and `TELEGRAM_BOT_TOKEN` configured server-side, and
 set the existing `telegram_mini_app_url` to the HTTPS app URL. `PUBLIC_API_URL`
@@ -195,6 +198,22 @@ settles a deposit. This migration depends on
 `20261219100000_telegram_crypto_deposit_replacements_and_references.sql`, so
 apply the full migration history with `supabase db push` rather than applying
 the Stars migration in isolation.
+
+Dual-asset TON Connect deposits require
+`20261222100000_ton_connect_dual_asset_deposits.sql` and the server-side TON
+Center credential listed above. Vercel Cron is intentionally not configured.
+Use a trusted external scheduler to call
+`GET /api/internal/ton-connect/verify` every minute with
+`Authorization: Bearer <CRON_SECRET>`; see
+[TON_CONNECT_DEPOSITS.md](./docs/TON_CONNECT_DEPOSITS.md) for retry, overlap,
+and recovery requirements. TON/USD pricing uses CoinGecko with CoinPaprika
+fallback; `TONCENTER_API_URL` is an optional server-only endpoint override.
+TON Connect uses the public
+`https://faucet-x-rewards-nine.vercel.app/tonconnect-manifest.json` manifest.
+Keep the provider and both asset switches disabled until the treasury and
+verification setup are validated. See
+[TON_CONNECT_DEPOSITS.md](./docs/TON_CONNECT_DEPOSITS.md) for treasury setup,
+separate USDT and native TON verification, and the production checklist.
 
 If the UI reports `new row violates row-level security policy`, the advertiser
 task policies have not been applied. If it reports `function

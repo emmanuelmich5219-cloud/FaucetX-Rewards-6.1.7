@@ -14,6 +14,7 @@ import telegramCampaignNotificationsRouter from "./telegram-campaign-notificatio
 import telegramCryptoDepositNotificationsRouter from "./telegram-crypto-deposit-notifications.js";
 import telegramFaucetPayDepositRouter from "./telegram-faucetpay-deposit.js";
 import telegramStarsDepositRouter from "./telegram-stars-deposit.js";
+import telegramTonConnectDepositRouter from "./telegram-ton-connect-deposit.js";
 
 const router: IRouter = Router();
 
@@ -32,5 +33,6 @@ router.use(telegramCampaignNotificationsRouter);
 router.use(telegramCryptoDepositNotificationsRouter);
 router.use(telegramFaucetPayDepositRouter);
 router.use(telegramStarsDepositRouter);
+router.use(telegramTonConnectDepositRouter);
 
 export default router;

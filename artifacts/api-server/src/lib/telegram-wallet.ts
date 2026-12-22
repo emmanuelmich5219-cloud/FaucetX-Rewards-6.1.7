@@ -27,6 +27,11 @@ const depositMethods = {
 } as const;
 
 export type TelegramWalletDepositCallback = keyof typeof depositMethods;
+export type TelegramWalletDepositAction =
+  | "start_crypto_deposit"
+  | "start_faucetpay_deposit"
+  | "start_telegram_stars_deposit"
+  | "start_ton_connect_deposit";
 
 export const telegramWalletReplyKeyboard = {
   keyboard: [["📥 Deposit", "📤 Withdraw"], ["🏠 Home"]],
@@ -124,7 +129,7 @@ export async function telegramWalletDepositCallbackReply(
 ): Promise<
   | { handled: false }
   | { handled: true; text: string }
-  | { handled: true; action: "start_crypto_deposit" | "start_faucetpay_deposit" | "start_telegram_stars_deposit" }
+  | { handled: true; action: TelegramWalletDepositAction }
 > {
   if (!callbackData?.startsWith("wallet_deposit_")) return { handled: false };
   const method = parseTelegramWalletDepositCallback(callbackData);
@@ -143,6 +148,12 @@ export async function telegramWalletDepositCallbackReply(
       return { handled: true, text: "Link your Telegram account to FaucetX before using deposit options." };
     }
     return { handled: true, action: "start_telegram_stars_deposit" };
+  }
+  if (method === "wallet_deposit_ton_connect") {
+    if (!await reader.findProfileByTelegramId(telegramId)) {
+      return { handled: true, text: "Link your Telegram account to FaucetX before using deposit options." };
+    }
+    return { handled: true, action: "start_ton_connect_deposit" };
   }
   if (!await reader.findProfileByTelegramId(telegramId)) {
     return { handled: true, text: "Link your Telegram account to FaucetX before using deposit options." };

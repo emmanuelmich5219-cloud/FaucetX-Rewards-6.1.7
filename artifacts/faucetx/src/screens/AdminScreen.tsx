@@ -1047,7 +1047,30 @@ function EconomyTab() {
         {field('bot_telegram_stars_min_deposit_usd', 'Telegram Stars Minimum (USD)', { step: 0.01, min: 0.01 })}
         {field('bot_telegram_stars_max_deposit_usd', 'Telegram Stars Maximum (USD)', { step: 0.01, min: 0.01 })}
         <p className="text-xs leading-5 text-muted">
-          Card and TON Connect remain unavailable until their payment integrations are implemented.
+          TON Connect supports separate Mainnet USDT Jetton and native TON deposits. Both assets default to disabled.
+        </p>
+        {field('ton_connect_enabled', 'TON Connect Deposits Enabled', { type: 'toggle' })}
+        {field('ton_usdt_enabled', 'USDT on TON Enabled', { type: 'toggle' })}
+        {field('ton_native_enabled', 'Native TON Enabled', { type: 'toggle' })}
+        {field('ton_connect_treasury_address', 'TON Mainnet Treasury Wallet', { type: 'text', placeholder: 'Configure the FaucetX treasury wallet' })}
+        <div className="space-y-1">
+          <label className="text-xs font-bold text-muted">Official USDT Jetton Master (read-only)</label>
+          <div className="break-all rounded-xl border border-white/10 bg-card px-4 py-2.5 font-mono text-xs font-bold text-white">
+            {draft.ton_connect_usdt_jetton_master ?? 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs'}
+          </div>
+        </div>
+        {field('ton_connect_usdt_usd_rate', 'USDT Accounting Rate (USD per USDT)', { step: 0.0001, min: 0.00000001, max: 10 })}
+        {field('ton_connect_min_deposit_usd', 'TON Connect Minimum Deposit (USD)', { step: 0.01, min: 0.01 })}
+        {field('ton_connect_max_deposit_usd', 'TON Connect Maximum Deposit (USD)', { step: 0.01, min: 0.01 })}
+        {field('ton_connect_pending_expiry_minutes', 'Pending Order Expiry (minutes)', { step: 1, min: 15, max: 10080 })}
+        {field('ton_connect_quote_validity_minutes', 'Payment Quote Validity (minutes)', { step: 1, min: 1, max: 30 })}
+        <p className="text-xs leading-5 text-muted">
+          Configuration: {draft.ton_connect_configuration_ready ? 'Ready' : 'Not ready'}.
+          {' '}TON/USD price comes from CoinGecko with CoinPaprika fallback. Blockchain monitoring: {draft.ton_connect_monitoring_status ?? 'not configured'}.
+          {' '}Raw Mainnet transaction monitoring and Jetton wallet resolution use the server-only TONCENTER_API_KEY. Credentials are not stored in these settings.
+        </p>
+        <p className="text-xs leading-5 text-muted">
+          Keep both asset switches disabled until the treasury, official Jetton master, price APIs, verification providers, and production payment tests are confirmed. Network fees are paid separately by the wallet.
         </p>
       </Section>
 

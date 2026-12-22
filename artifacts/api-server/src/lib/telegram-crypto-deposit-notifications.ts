@@ -1,5 +1,6 @@
 import { getAdminClient } from "./supabaseAdmin.js";
 import { sendTelegramCampaignMessage } from "./telegram-bot.js";
+import { cryptoUnitsToDecimal } from "./ton-connect-deposit.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -20,6 +21,34 @@ function notificationMessage(payload: JsonRecord, depositId: string): string {
   const reference = typeof payload["numeric_reference"] === "string"
     ? payload["numeric_reference"]
     : depositId;
+  if (payload["payment_provider"] === "ton_connect") {
+    const asset = payload["asset"] === "usdt_ton" ? "USDT" : payload["asset"] === "ton" ? "TON" : null;
+    const decimals = Number(payload["crypto_decimals"]);
+    const cryptoAmountUnits = payload["crypto_amount_units"];
+    const transactionId = typeof payload["transaction_id"] === "string"
+      ? payload["transaction_id"]
+      : null;
+    if (
+      !asset ||
+      typeof cryptoAmountUnits !== "string" && typeof cryptoAmountUnits !== "number" ||
+      !/^\d+$/.test(String(cryptoAmountUnits)) ||
+      !Number.isInteger(decimals) ||
+      decimals < 0 ||
+      decimals > 9 ||
+      !transactionId
+    ) throw new Error("TON Connect notification payment details are invalid");
+    const amountText = cryptoUnitsToDecimal(String(cryptoAmountUnits), decimals);
+    return "✅ <b>Deposit Received!</b>\n\n" +
+      "Your TON Connect deposit has been successfully verified.\n\n" +
+      "Payment Method: TON Connect\n" +
+      `Asset: ${asset}\n` +
+      `Amount Received: <b>${amountText} ${asset}</b>\n` +
+      `USD Value Credited: <b>$${amount.toFixed(2)}</b>\n` +
+      `Deposit Reference: <code>${escapeHtml(reference)}</code>\n` +
+      `Transaction: <code>${escapeHtml(transactionId)}</code>\n\n` +
+      "Your FaucetX Advertising Balance has been credited.\n\n" +
+      "You can now create and manage your advertising campaigns.";
+  }
   if (payload["payment_provider"] === "faucetpay") {
     return "✅ <b>We've received your FaucetPay deposit!</b>\n\n" +
       `💰 $${amount.toFixed(2)} USD has been credited to your Advertising Balance.\n\n` +
