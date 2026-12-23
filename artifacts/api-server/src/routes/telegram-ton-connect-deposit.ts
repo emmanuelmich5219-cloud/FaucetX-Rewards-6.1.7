@@ -19,6 +19,7 @@ import {
 } from "../lib/ton-connect-deposit.js";
 import { Address, type Transaction } from "@ton/core";
 import { telegramInitDataMatchesUser } from "../lib/telegram-web-app-auth.js";
+import { tonConnectDepositDetailsForMiniApp } from "../lib/telegram-ton-connect-deposit.js";
 import { logger } from "../lib/logger.js";
 import { hasValidCronAuthorization } from "../lib/cron-authorization.js";
 
@@ -344,7 +345,7 @@ router.get("/ad-deposit/ton-connect/:depositId", async (req: Request, res: Respo
     res.json({
       success: true,
       deposit: {
-        ...deposit,
+        ...tonConnectDepositDetailsForMiniApp(deposit),
         treasury_address: treasuryAddress,
         usdt_jetton_master: TON_USDT_JETTON_MASTER,
         ton_price: tonPrice,

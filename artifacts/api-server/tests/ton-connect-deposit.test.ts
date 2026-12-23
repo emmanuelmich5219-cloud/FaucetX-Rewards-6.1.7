@@ -11,9 +11,13 @@ import {
   tonNativeCommentPayload,
 } from "../src/lib/ton-connect-deposit.ts";
 import {
+  parseTelegramTonConnectDepositAmount,
+  telegramTonConnectDepositAmountPrompt,
+  telegramTonConnectDepositCancelKeyboard,
   telegramTonConnectDepositKeyboard,
   telegramTonConnectDepositMessage,
   telegramTonConnectDepositPageUrl,
+  tonConnectDepositDetailsForMiniApp,
 } from "../src/lib/telegram-ton-connect-deposit.ts";
 
 const treasury = new Address(0, Buffer.alloc(32, 1));
@@ -187,5 +191,36 @@ test("TON deposit Telegram deep link and prompt preserve the 10-digit reference"
     "💎 Continue to TON Deposit",
   );
   assert.throws(() => normalizeTonAddress("invalid"));
+});
+
+test("TON Connect amount entry accepts only positive USD amounts within configured limits", () => {
+  assert.equal(parseTelegramTonConnectDepositAmount(" 12.34 ", 1, 100), 12.34);
+  for (const invalid of ["", "abc", "-1", "0", "1.001", ".5", "1.", "101"]) {
+    assert.equal(parseTelegramTonConnectDepositAmount(invalid, 1, 100), null);
+  }
+  assert.match(telegramTonConnectDepositAmountPrompt(2, 500), /\$2\.00 USD/);
+  assert.match(telegramTonConnectDepositAmountPrompt(2, 500), /\$500\.00 USD/);
+  assert.equal(
+    telegramTonConnectDepositCancelKeyboard().inline_keyboard[0]?.[0]?.callback_data,
+    "wallet_ton_connect_cancel",
+  );
+});
+
+test("Mini App deposit details use the internal UUID, not numeric payment reference", () => {
+  const internalId = "00000000-0000-4000-8000-000000000001";
+  const details = tonConnectDepositDetailsForMiniApp({
+    deposit_id: internalId,
+    numeric_reference: "0123456789",
+    amount_usd: 1,
+  });
+  assert.equal(details["id"], internalId);
+  assert.equal(details["numeric_reference"], "0123456789");
+  assert.throws(
+    () => tonConnectDepositDetailsForMiniApp({
+      deposit_id: "0123456789",
+      numeric_reference: "0123456789",
+    }),
+    /invalid/,
+  );
 });
 

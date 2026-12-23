@@ -200,8 +200,10 @@ apply the full migration history with `supabase db push` rather than applying
 the Stars migration in isolation.
 
 Dual-asset TON Connect deposits require
-`20261222100000_ton_connect_dual_asset_deposits.sql` and the server-side TON
-Center credential listed above. Vercel Cron is intentionally not configured.
+`20261222100000_ton_connect_dual_asset_deposits.sql`,
+`20261223100000_telegram_ton_connect_deposit_amount_entry.sql`, and the
+server-side TON Center credential listed above. Vercel Cron is intentionally
+not configured.
 Use a trusted external scheduler to call
 `GET /api/internal/ton-connect/verify` every minute with
 `Authorization: Bearer <CRON_SECRET>`; see

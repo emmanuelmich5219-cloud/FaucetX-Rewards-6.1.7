@@ -204,7 +204,13 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
     setDeposit(saved);
     if (initial) {
       setAmountInput(Number(saved.amount_usd).toFixed(2));
-      setAsset(saved.usdt_enabled ? 'usdt_ton' : 'ton');
+      setAsset(
+        saved.quote_asset === 'usdt_ton' && saved.usdt_enabled
+          ? 'usdt_ton'
+          : saved.quote_asset === 'ton' && saved.ton_enabled
+            ? 'ton'
+            : saved.usdt_enabled ? 'usdt_ton' : 'ton',
+      );
       const restored = asQuote(saved);
       setQuote(restored);
     } else if (saved.status === 'confirmed') {
@@ -267,6 +273,12 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
       setQuote(null);
       return;
     }
+    if (
+      quote &&
+      quote.asset === asset &&
+      Number(quote.amount_usd) === Number(amountInput.trim()) &&
+      Date.parse(quote.expires_at) > Date.now()
+    ) return;
     let active = true;
     const timer = window.setTimeout(() => {
       setQuote(null);
@@ -306,7 +318,7 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
       active = false;
       window.clearTimeout(timer);
     };
-  }, [amountInput, asset, canEdit, quoteRefreshRevision, referenceId, session?.access_token]);
+  }, [amountInput, asset, canEdit, deposit, quote, quoteRefreshRevision, referenceId, session?.access_token]);
 
   useEffect(() => {
     if (!quote || !canEdit) return;
@@ -325,7 +337,10 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
 
   const walletAddress = wallet?.account.address ?? null;
   const isMainnet = wallet?.account.chain === '-239';
-  const quoteValid = quote !== null && Date.parse(quote.expires_at) > Date.now();
+  const quoteMatchesSelection = quote !== null &&
+    quote.asset === asset &&
+    Number(quote.amount_usd) === Number(amountInput.trim());
+  const quoteValid = quoteMatchesSelection && Date.parse(quote.expires_at) > Date.now();
   const canPay = Boolean(
     deposit?.status === 'pending' &&
     deposit.ton_connect_enabled &&
@@ -578,10 +593,7 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
               inputMode="decimal"
               value={amountInput}
               disabled={!canEdit}
-              onChange={(event) => {
-                setAmountInput(event.target.value);
-                setQuote(null);
-              }}
+              readOnly
               className="w-full bg-transparent text-lg font-bold outline-none disabled:opacity-60"
               aria-describedby="ton-deposit-range"
             />

@@ -14,11 +14,19 @@ end-to-end production checks have been completed.
 
 Apply the full Supabase migration history, including
 `supabase/migrations/20261222100000_ton_connect_dual_asset_deposits.sql`,
+`supabase/migrations/20261223100000_telegram_ton_connect_deposit_amount_entry.sql`,
 before deploying the API and frontend. The migration reuses
 `advertiser_deposits`, stores quote/attempt/chain records in the private schema,
 and grants settlement RPC access only to `service_role`. It does not reset
 balances or alter the existing NOWPayments, FaucetPay, or Telegram Stars
 settlement flows.
+
+The amount-entry migration adds a private, 30-minute Telegram session. Starting
+TON Connect creates only this session; the pending advertiser deposit and its
+10-digit reference are created atomically after the amount passes server-side
+limits. An existing pending order is returned for continuation rather than
+replaced. The amount entered in Telegram is immutable for the resulting order,
+and the database prevents later amount changes.
 
 Set these server-only Vercel environment variables:
 

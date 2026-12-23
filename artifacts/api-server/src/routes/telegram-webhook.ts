@@ -62,6 +62,9 @@ import {
   telegramStarsPendingMessage,
 } from "../lib/telegram-stars-deposit.js";
 import {
+  parseTelegramTonConnectDepositAmount,
+  telegramTonConnectDepositAmountPrompt,
+  telegramTonConnectDepositCancelKeyboard,
   telegramTonConnectDepositKeyboard,
   telegramTonConnectDepositMessage,
 } from "../lib/telegram-ton-connect-deposit.js";
@@ -790,11 +793,11 @@ async function handleTelegramFaucetPayDepositAmount(
 
 async function startTelegramTonConnectDeposit(chatId: number, telegramId: number): Promise<void> {
   if (!supabase) throw new Error("Supabase server configuration is unavailable");
-  const { data, error } = await supabase.rpc("begin_telegram_ton_connect_deposit", {
+  const { data, error } = await supabase.rpc("start_telegram_ton_connect_deposit_session", {
     p_telegram_id: telegramId,
   });
   if (error || !data || typeof data !== "object") {
-    throw new Error("Could not start TON Connect deposit");
+    throw new Error("Could not start TON Connect deposit amount entry");
   }
   const result = data as Record<string, unknown>;
   if (result["success"] !== true) {
@@ -804,14 +807,141 @@ async function startTelegramTonConnectDeposit(chatId: number, telegramId: number
       }
       return;
     }
-    throw new Error("TON Connect deposit is not available for this account");
+    const message = result["code"] === "advertiser_unavailable"
+      ? "An active advertiser account is required to make a deposit."
+      : "TON Connect deposit is not available for this account.";
+    if (!await sendTelegramMessage(chatId, message)) {
+      throw new Error("Could not send TON Connect eligibility message");
+    }
+    return;
+  }
+  if (result["code"] === "pending_exists") {
+    if (
+      typeof result["deposit_id"] !== "string" ||
+      typeof result["numeric_reference"] !== "string" ||
+      !/^\d{10}$/.test(result["numeric_reference"]) ||
+      !Number.isFinite(Number(result["amount_usd"]))
+    ) throw new Error("Pending TON Connect deposit details are invalid");
+    const miniAppUrl = await configuredMiniAppUrl();
+    if (!await sendTelegramMessage(
+      chatId,
+      telegramTonConnectDepositMessage(
+        Number(result["amount_usd"]),
+        result["numeric_reference"],
+      ),
+      { replyMarkup: telegramTonConnectDepositKeyboard(miniAppUrl, result["deposit_id"]) },
+    )) throw new Error("Could not send pending TON Connect deposit");
+    return;
   }
   if (
+    result["code"] !== "amount_session_started" ||
+    !Number.isFinite(Number(result["minimum_usd"])) ||
+    !Number.isFinite(Number(result["maximum_usd"]))
+  ) throw new Error("TON Connect deposit amount session could not be started");
+  if (!await sendTelegramMessage(
+    chatId,
+    telegramTonConnectDepositAmountPrompt(
+      Number(result["minimum_usd"]),
+      Number(result["maximum_usd"]),
+    ),
+    { replyMarkup: telegramTonConnectDepositCancelKeyboard() },
+  )) throw new Error("Could not send TON Connect deposit amount prompt");
+}
+
+async function handleTelegramTonConnectDepositCallback(
+  chatId: number,
+  telegramId: number,
+  callbackData: string,
+): Promise<boolean> {
+  if (callbackData !== "wallet_ton_connect_cancel") return false;
+  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  const { error } = await supabase.rpc(
+    "cancel_telegram_ton_connect_deposit_session",
+    { p_telegram_id: telegramId },
+  );
+  if (error) throw new Error("Could not cancel TON Connect deposit amount entry");
+  if (!await sendTelegramMessage(chatId, "TON Connect deposit amount entry cancelled.")) {
+    throw new Error("Could not send TON Connect cancellation confirmation");
+  }
+  return true;
+}
+
+async function handleTelegramTonConnectDepositAmount(
+  chatId: number,
+  telegramId: number,
+  messageText: string,
+): Promise<boolean> {
+  if (!supabase) throw new Error("Supabase server configuration is unavailable");
+  const { data: sessionData, error: sessionError } = await supabase.rpc(
+    "get_telegram_ton_connect_deposit_session",
+    { p_telegram_id: telegramId },
+  );
+  if (sessionError || !sessionData || typeof sessionData !== "object") {
+    throw new Error("Could not verify TON Connect deposit amount session");
+  }
+  const session = sessionData as Record<string, unknown>;
+  if (session["success"] !== true || session["awaiting_amount"] !== true) return false;
+
+  if (/^(?:\/cancel(?:@\w+)?|cancel)$/i.test(messageText)) {
+    const { error } = await supabase.rpc(
+      "cancel_telegram_ton_connect_deposit_session",
+      { p_telegram_id: telegramId },
+    );
+    if (error) throw new Error("Could not cancel TON Connect deposit amount entry");
+    if (!await sendTelegramMessage(chatId, "TON Connect deposit amount entry cancelled.")) {
+      throw new Error("Could not send TON Connect cancellation confirmation");
+    }
+    return true;
+  }
+
+  const minimum = Number(session["minimum_usd"]);
+  const maximum = Number(session["maximum_usd"]);
+  const amount = parseTelegramTonConnectDepositAmount(messageText, minimum, maximum);
+  if (amount === null) {
+    if (!await sendTelegramMessage(
+      chatId,
+      `Enter a valid amount between <b>$${minimum.toFixed(2)}</b> and <b>$${maximum.toFixed(2)}</b> USD, with no more than two decimal places. Send /cancel to stop.`,
+      { replyMarkup: telegramTonConnectDepositCancelKeyboard() },
+    )) throw new Error("Could not send TON Connect amount validation message");
+    return true;
+  }
+
+  const { data, error } = await supabase.rpc("begin_telegram_ton_connect_deposit", {
+    p_telegram_id: telegramId,
+    p_amount_usd: amount,
+  });
+  if (error || !data || typeof data !== "object") {
+    throw new Error("Could not create TON Connect deposit for the entered amount");
+  }
+  const result = data as Record<string, unknown>;
+  if (result["success"] !== true) {
+    if (result["code"] === "invalid_amount") {
+      const newMinimum = Number(result["minimum_usd"]);
+      const newMaximum = Number(result["maximum_usd"]);
+      if (!await sendTelegramMessage(
+        chatId,
+        `Enter an amount between <b>$${newMinimum.toFixed(2)}</b> and <b>$${newMaximum.toFixed(2)}</b> USD.`,
+        { replyMarkup: telegramTonConnectDepositCancelKeyboard() },
+      )) throw new Error("Could not send updated TON Connect deposit limits");
+      return true;
+    }
+    if (result["code"] === "amount_session_expired") {
+      if (!await sendTelegramMessage(chatId, "This TON Connect amount-entry session expired. Tap 💎 TON Connect to start again.")) {
+        throw new Error("Could not report expired TON Connect amount session");
+      }
+      return true;
+    }
+    throw new Error("TON Connect deposit could not be created");
+  }
+
+  if (
+    (result["code"] !== "created" && result["code"] !== "pending_exists") ||
     typeof result["deposit_id"] !== "string" ||
     typeof result["numeric_reference"] !== "string" ||
     !/^\d{10}$/.test(result["numeric_reference"]) ||
     !Number.isFinite(Number(result["amount_usd"]))
-  ) throw new Error("TON Connect deposit details are invalid");
+  ) throw new Error("TON Connect deposit creation response is invalid");
+
   const miniAppUrl = await configuredMiniAppUrl();
   if (!await sendTelegramMessage(
     chatId,
@@ -820,7 +950,8 @@ async function startTelegramTonConnectDeposit(chatId: number, telegramId: number
       result["numeric_reference"],
     ),
     { replyMarkup: telegramTonConnectDepositKeyboard(miniAppUrl, result["deposit_id"]) },
-  )) throw new Error("Could not send TON Connect deposit message");
+  )) throw new Error("Could not send TON Connect deposit invoice");
+  return true;
 }
 
 async function startTelegramStarsDeposit(chatId: number, telegramId: number): Promise<void> {
@@ -2014,6 +2145,19 @@ router.post("/telegram/webhook", async (req, res) => {
         return;
       }
       if (
+        callback.data === "wallet_ton_connect_cancel" &&
+        callback.message &&
+        isPrivateCallback(callback)
+      ) {
+        await handleTelegramTonConnectDepositCallback(
+          callback.message.chat.id,
+          callback.from.id,
+          callback.data,
+        );
+        res.json({ ok: true });
+        return;
+      }
+      if (
         callback.data?.startsWith("wallet_crypto_") &&
         callback.message &&
         isPrivateCallback(callback)
@@ -2134,6 +2278,14 @@ router.post("/telegram/webhook", async (req, res) => {
       return;
     }
     if (messageText && await handleTelegramStarsDepositAmount(
+      message.chat.id,
+      message.from!.id,
+      messageText,
+    )) {
+      res.json({ ok: true });
+      return;
+    }
+    if (messageText && await handleTelegramTonConnectDepositAmount(
       message.chat.id,
       message.from!.id,
       messageText,
