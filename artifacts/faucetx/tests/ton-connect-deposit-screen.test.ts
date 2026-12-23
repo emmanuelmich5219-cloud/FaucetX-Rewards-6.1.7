@@ -17,3 +17,10 @@ test("TON deposit details keeps the reference copy action without the explanator
   assert.match(screenSource, /Payment instructions · TON Mainnet/);
   assert.match(screenSource, /Memo: \{quote\.memo\}/);
 });
+
+test("connected wallet displays and copies the friendly address while retaining the raw wallet address", () => {
+  assert.match(screenSource, /formatTonWalletAddress\(walletAddress\)/);
+  assert.match(screenSource, /writeText\(friendlyWalletAddress\)/);
+  assert.match(screenSource, /aria-label="Copy connected wallet address"/);
+  assert.match(screenSource, /wallet_address: walletAddress/);
+});

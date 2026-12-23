@@ -14,6 +14,7 @@ import { TonConnectButton, useTonConnectUI, useTonWallet } from '@tonconnect/ui-
 import { apiUrl } from '../lib/apiBase';
 import { useAuth } from '../lib/auth';
 import { getInitData, tg } from '../lib/telegram';
+import { formatTonWalletAddress } from '../lib/tonWalletAddress';
 
 type Asset = 'usdt_ton' | 'ton';
 type Quote = {
@@ -126,10 +127,6 @@ async function responseJson(response: Response): Promise<ApiRecord> {
       : 'The request could not be completed.');
   }
   return payload;
-}
-
-function shortenAddress(value: string): string {
-  return value.length > 18 ? `${value.slice(0, 9)}…${value.slice(-7)}` : value;
 }
 
 function returnToBot() {
@@ -336,6 +333,10 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
   }, [canEdit, quote]);
 
   const walletAddress = wallet?.account.address ?? null;
+  const friendlyWalletAddress = useMemo(
+    () => walletAddress ? formatTonWalletAddress(walletAddress) : null,
+    [walletAddress],
+  );
   const isMainnet = wallet?.account.chain === '-239';
   const quoteMatchesSelection = quote !== null &&
     quote.asset === asset &&
@@ -465,6 +466,17 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
     setNotice('Deposit reference copied.');
   }
 
+  async function copyConnectedWalletAddress() {
+    if (!friendlyWalletAddress) return;
+    try {
+      await navigator.clipboard.writeText(friendlyWalletAddress);
+      setError(null);
+      setNotice('Connected wallet address copied.');
+    } catch {
+      setError('Could not copy the connected wallet address.');
+    }
+  }
+
   if (loading) {
     return (
       <main className="flex min-h-[100dvh] items-center justify-center bg-[#100b1b] text-white">
@@ -530,11 +542,19 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
           {walletAddress ? (
             <div className="flex items-center gap-3 rounded-2xl border border-emerald-300/15 bg-emerald-300/[0.06] p-4">
               <Wallet className="h-5 w-5 shrink-0 text-emerald-300" />
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <p className="text-xs text-white/45">Connected address</p>
-                <p className="mt-1 truncate font-mono text-sm">{shortenAddress(walletAddress)}</p>
+                <p className="mt-1 break-all font-mono text-xs">{friendlyWalletAddress}</p>
                 {!isMainnet && <p className="mt-2 text-xs font-medium text-rose-300">Switch your wallet to TON Mainnet before paying.</p>}
               </div>
+              <button
+                type="button"
+                onClick={() => void copyConnectedWalletAddress()}
+                aria-label="Copy connected wallet address"
+                className="shrink-0 rounded-xl bg-white/5 p-2 text-white/65"
+              >
+                <Copy className="h-4 w-4" />
+              </button>
             </div>
           ) : (
             <div className="flex flex-col items-start gap-3">

@@ -9,7 +9,7 @@
     "serve": "vite preview --config vite.config.ts --host 0.0.0.0",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:daily-missions": "node --experimental-strip-types --test tests/daily-missions-view.test.ts tests/monetag-popup.test.ts",
-    "test:ton-connect-ui": "node --experimental-strip-types --test tests/ton-connect-deposit-screen.test.ts",
+    "test:ton-connect-ui": "node --experimental-strip-types --test tests/ton-connect-deposit-screen.test.ts tests/ton-wallet-address.test.ts",
     "test:post-ads": "node --experimental-strip-types --test tests/post-ads.test.ts"
   },
   "dependencies": {
