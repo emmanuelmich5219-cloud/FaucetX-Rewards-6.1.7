@@ -382,8 +382,11 @@ router.post("/ad-deposit/ton-connect/:depositId/quote", async (req: Request, res
       let quote;
       try {
         quote = await fetchTonUsdPrice();
-      } catch {
-        throw Object.assign(new Error("TON/USD pricing is temporarily unavailable. Try again shortly."), { status: 503 });
+      } catch (error) {
+        const message = error instanceof Error
+          ? error.message
+          : "TON/USD price providers could not return a valid current quote.";
+        throw Object.assign(new Error(message), { status: 503 });
       }
       usdPerCoin = quote.usdPerTon;
       priceProvider = quote.provider;

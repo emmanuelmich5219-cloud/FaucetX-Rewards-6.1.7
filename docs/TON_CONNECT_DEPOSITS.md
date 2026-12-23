@@ -32,14 +32,26 @@ Set these server-only Vercel environment variables:
 
 ```text
 TONCENTER_API_KEY=<TON Center Mainnet API key>
+COINGECKO_API_KEY=<same key value used by FaucetX CoinGecko integrations>
 CRON_SECRET=<random bearer secret shared with an external scheduler>
 ```
 
 `TONCENTER_API_URL` is an optional HTTPS endpoint override; the default is
 `https://toncenter.com/api/v2/jsonRPC`. Never add provider credentials to a
-`VITE_` variable. Native TON/USD pricing uses CoinGecko first and CoinPaprika
-as a fallback; both responses must be fresh. No price is reused when both
-providers fail.
+`VITE_` variable for the server integration. The existing wallet UI reads
+`VITE_COINGECKO_API_KEY` in its browser price service; the Vercel API must
+receive the same CoinGecko key value separately as server-only
+`COINGECKO_API_KEY`. This is the same key used by the existing swap Edge
+Function, not a second CoinGecko credential. `COINGECKO_API_KEY_TYPE` is
+optional and defaults to `demo`; set it to `pro` for a Pro key. The server
+uses `x-cg-demo-api-key` with the standard API host or
+`x-cg-pro-api-key` with the Pro API host.
+
+TON/USD quotes use CoinGecko's `the-open-network` USD price and its source
+timestamp, with a fresh CoinPaprika response as fallback. The API caches only
+valid source data for at most 30 seconds and rejects source data older than
+120 seconds. It never reuses an expired price for a quote; if neither provider
+returns a valid fresh price, quote creation fails with a provider error.
 
 Vercel Hobby scheduling is not used. Configure a trusted external scheduler to
 call `GET https://<production-api-host>/api/internal/ton-connect/verify` every

@@ -26,6 +26,9 @@ TELEGRAM_BOT_TOKEN=<Telegram bot token>
 TELEGRAM_WEBHOOK_SECRET=<random webhook secret>
 CRON_SECRET=<random secret shared with external worker schedulers>
 TONCENTER_API_KEY=<server-only TON Center Mainnet key>
+COINGECKO_API_KEY=<same CoinGecko key used by FaucetX price integrations>
+# Optional: set to "pro" only when COINGECKO_API_KEY is a CoinGecko Pro key.
+COINGECKO_API_KEY_TYPE=demo
 PUBLIC_APP_URL=https://<your Mini App URL>
 MONETAG_POSTBACK_SECRET=<long random value>
 OFFERWALLME_PUBLIC_API_KEY=<Offerwall.me placement public API key>

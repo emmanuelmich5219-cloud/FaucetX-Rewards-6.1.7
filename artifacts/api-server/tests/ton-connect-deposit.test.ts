@@ -3,6 +3,7 @@ import test from "node:test";
 import { Address, beginCell, Cell, type Transaction } from "@ton/core";
 import {
   calculateTonCryptoUnits,
+  createTonUsdPriceFetcher,
   cryptoUnitsToDecimal,
   findTonPaymentCandidate,
   normalizeTonAddress,
@@ -26,13 +27,124 @@ const treasuryJettonWallet = new Address(0, Buffer.alloc(32, 3));
 const senderJettonWallet = new Address(0, Buffer.alloc(32, 4));
 const memo = "FX-0123456789-abcdef12";
 const quoteTime = 1_800_000_000;
+const currentTime = 1_800_000_100_000;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
 
 test("TON crypto conversions use ceiling-rounded integer base units", () => {
   assert.equal(calculateTonCryptoUnits("12.34", "1", 6), 12_340_000n);
   assert.equal(calculateTonCryptoUnits("12.34", "2.5", 9), 4_936_000_000n);
+  assert.equal(calculateTonCryptoUnits("5", "5", 9), 1_000_000_000n);
+  assert.equal(calculateTonCryptoUnits("5", "1", 6), 5_000_000n);
   assert.equal(calculateTonCryptoUnits("1", 1e-8, 6), 100_000_000_000_000n);
   assert.equal(cryptoUnitsToDecimal("4936000000", 9), "4.936");
   assert.throws(() => calculateTonCryptoUnits("1.001", "1", 6), /invalid/);
+});
+
+test("TON/USD provider uses the configured CoinGecko Demo key and short-lived fresh cache", async () => {
+  let requests = 0;
+  const fetchPrice = createTonUsdPriceFetcher({
+    apiKey: "test-demo-key",
+    apiKeyType: "demo",
+    now: () => currentTime,
+    fetcher: async (input, init) => {
+      requests += 1;
+      assert.match(String(input), /^https:\/\/api\.coingecko\.com\/api\/v3\/simple\/price\?/);
+      assert.match(String(input), /ids=the-open-network/);
+      assert.equal(new Headers(init?.headers).get("x-cg-demo-api-key"), "test-demo-key");
+      return jsonResponse({
+        "the-open-network": {
+          usd: 5,
+          last_updated_at: Math.floor(currentTime / 1000),
+        },
+      });
+    },
+  });
+  const quote = await fetchPrice();
+  assert.equal(quote.provider, "coingecko");
+  assert.equal(quote.usdPerTon, "5");
+  assert.equal(Date.parse(quote.quotedAt), currentTime);
+  assert.equal(calculateTonCryptoUnits("5", quote.usdPerTon, 9), 1_000_000_000n);
+  assert.deepEqual(await fetchPrice(), quote);
+  assert.equal(requests, 1);
+});
+
+test("TON/USD provider supports the CoinGecko Pro endpoint and key header", async () => {
+  const previousKey = process.env["COINGECKO_API_KEY"];
+  const previousKeyType = process.env["COINGECKO_API_KEY_TYPE"];
+  process.env["COINGECKO_API_KEY"] = "test-pro-key";
+  process.env["COINGECKO_API_KEY_TYPE"] = "pro";
+  const fetchPrice = createTonUsdPriceFetcher({
+    now: () => currentTime,
+    fetcher: async (input, init) => {
+      assert.match(String(input), /^https:\/\/pro-api\.coingecko\.com\/api\/v3\/simple\/price\?/);
+      assert.equal(new Headers(init?.headers).get("x-cg-pro-api-key"), "test-pro-key");
+      return jsonResponse({
+        "the-open-network": {
+          usd: 5,
+          last_updated_at: Math.floor(currentTime / 1000),
+        },
+      });
+    },
+  });
+  try {
+    assert.equal((await fetchPrice()).usdPerTon, "5");
+  } finally {
+    if (previousKey === undefined) delete process.env["COINGECKO_API_KEY"];
+    else process.env["COINGECKO_API_KEY"] = previousKey;
+    if (previousKeyType === undefined) delete process.env["COINGECKO_API_KEY_TYPE"];
+    else process.env["COINGECKO_API_KEY_TYPE"] = previousKeyType;
+  }
+});
+
+test("TON/USD provider falls back on a fresh CoinPaprika quote and rejects invalid/stale data", async () => {
+  let calls = 0;
+  const fallbackFetcher = createTonUsdPriceFetcher({
+    now: () => currentTime,
+    fetcher: async (input) => {
+      calls += 1;
+      if (String(input).includes("coingecko.com")) return jsonResponse({}, 429);
+      return jsonResponse({
+        quotes: { USD: { price: 5 } },
+        last_updated: new Date(currentTime).toISOString(),
+      });
+    },
+  });
+  const fallbackQuote = await fallbackFetcher();
+  assert.equal(fallbackQuote.provider, "coinpaprika");
+  assert.equal(fallbackQuote.usdPerTon, "5");
+  assert.equal(calls, 2);
+
+  const invalidFetcher = createTonUsdPriceFetcher({
+    now: () => currentTime,
+    fetcher: async (input) => String(input).includes("coingecko.com")
+      ? jsonResponse({
+          "the-open-network": { usd: Number.NaN, last_updated_at: Math.floor(currentTime / 1000) },
+        })
+      : jsonResponse({
+          quotes: { USD: { price: -1 } },
+          last_updated: new Date(currentTime).toISOString(),
+        }),
+  });
+  await assert.rejects(invalidFetcher(), /CoinGecko.*rate limit|CoinPaprika/i);
+
+  const staleFetcher = createTonUsdPriceFetcher({
+    now: () => currentTime,
+    fetcher: async (input) => String(input).includes("coingecko.com")
+      ? jsonResponse({
+          "the-open-network": { usd: 5, last_updated_at: Math.floor((currentTime - 180_000) / 1000) },
+        })
+      : jsonResponse({
+          quotes: { USD: { price: 5 } },
+          last_updated: new Date(currentTime - 180_000).toISOString(),
+        }),
+  });
+  await assert.rejects(staleFetcher(), /stale or has an invalid timestamp/);
 });
 
 test("native TON comments and USDT Jetton transfer payload encode their exact payment data", () => {

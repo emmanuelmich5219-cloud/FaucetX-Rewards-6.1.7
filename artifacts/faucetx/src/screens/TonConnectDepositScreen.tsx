@@ -635,6 +635,17 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
               <p className="mt-1 flex items-center gap-1 text-xs text-amber-200/75">
                 <Clock3 className="h-3 w-3" /> Quote expires {new Date(quote.expires_at).toLocaleTimeString()}
               </p>
+              <div className="mt-3 border-t border-white/10 pt-3">
+                <p className="text-xs font-semibold text-white/55">Payment instructions · TON Mainnet</p>
+                {(deposit.quote_treasury_address || deposit.treasury_address) && (
+                  <p className="mt-2 break-all text-xs text-white/45">
+                    Treasury: {deposit.quote_treasury_address ?? deposit.treasury_address}
+                  </p>
+                )}
+                <p className="mt-2 break-all font-mono text-xs text-violet-100/75">
+                  Memo: {quote.memo}
+                </p>
+              </div>
             </div>
           )}
         </section>
@@ -661,18 +672,6 @@ export function TonConnectDepositScreen({ referenceId }: { referenceId: string }
           </div>
           {deposit.payment_transaction_id && (
             <p className="mt-3 break-all text-xs text-white/45">Transaction: {deposit.payment_transaction_id}</p>
-          )}
-          <p className="mt-4 text-xs leading-5 text-white/45">
-            Send only the selected asset to the FaucetX Mainnet treasury. The 10-digit reference is embedded in the transaction. Wallet connection alone never credits funds.
-          </p>
-          {(quote?.asset && deposit.quote_treasury_address || deposit.treasury_address) && (
-            <p className="mt-2 break-all font-mono text-[11px] text-white/35">
-              Treasury: {shortenAddress(
-                quote?.asset && deposit.quote_treasury_address
-                  ? deposit.quote_treasury_address
-                  : deposit.treasury_address!,
-              )}
-            </p>
           )}
         </section>
 

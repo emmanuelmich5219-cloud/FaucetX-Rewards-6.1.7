@@ -207,12 +207,33 @@ export type TonPriceQuote = {
   quotedAt: string;
 };
 
-async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> {
-  const response = await fetch(url, {
-    headers: { Accept: "application/json" },
+type TonPriceFetcherOptions = {
+  fetcher?: typeof fetch;
+  now?: () => number;
+  apiKey?: string;
+  apiKeyType?: "demo" | "pro";
+  cacheTtlMs?: number;
+};
+
+const TON_PRICE_MAX_AGE_MS = 120_000;
+const TON_PRICE_CACHE_TTL_MS = 30_000;
+
+async function fetchJson(
+  fetcher: typeof fetch,
+  url: string,
+  signal: AbortSignal,
+  headers: Record<string, string> = { Accept: "application/json" },
+): Promise<unknown> {
+  const response = await fetcher(url, {
+    headers,
     signal,
   });
-  if (!response.ok) throw new Error(`Price provider returned HTTP ${response.status}.`);
+  if (!response.ok) {
+    if (response.status === 429) {
+      throw new Error(`Price provider rate limit exceeded (HTTP ${response.status}).`);
+    }
+    throw new Error(`Price provider returned HTTP ${response.status}.`);
+  }
   return response.json();
 }
 
@@ -234,56 +255,91 @@ function validatedPrice(value: unknown): string {
   return text;
 }
 
-export async function fetchTonUsdPrice(): Promise<TonPriceQuote> {
-  const timeoutMs = 5_000;
-  const primaryController = AbortSignal.timeout(timeoutMs);
-  let primaryError: unknown;
-  try {
-    const data = record(await fetchJson(
-      "https://api.coingecko.com/api/v3/simple/price?ids=the-open-network&vs_currencies=usd&include_last_updated_at=true",
-      primaryController,
-    ));
-    const ton = record(data?.["the-open-network"]);
-    const updatedAt = typeof ton?.["last_updated_at"] === "number"
-      ? ton["last_updated_at"] * 1000
-      : Number.NaN;
-    if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > 120_000 ||
-        updatedAt > Date.now() + 30_000) {
-      throw new Error("Primary TON/USD quote is stale or has an invalid timestamp.");
+export function createTonUsdPriceFetcher(
+  options: TonPriceFetcherOptions = {},
+): () => Promise<TonPriceQuote> {
+  const fetcher = options.fetcher ?? fetch;
+  const now = options.now ?? Date.now;
+  const cacheTtlMs = options.cacheTtlMs ?? TON_PRICE_CACHE_TTL_MS;
+  let cachedQuote: TonPriceQuote | null = null;
+  let cacheExpiresAt = 0;
+
+  return async () => {
+    const currentTime = now();
+    if (
+      cachedQuote &&
+      cacheExpiresAt > currentTime &&
+      currentTime - Date.parse(cachedQuote.quotedAt) <= TON_PRICE_MAX_AGE_MS
+    ) return cachedQuote;
+
+    const apiKey = options.apiKey ?? process.env["COINGECKO_API_KEY"]?.trim();
+    const configuredKeyType = options.apiKeyType ??
+      process.env["COINGECKO_API_KEY_TYPE"]?.trim().toLowerCase();
+    const keyType = configuredKeyType ?? "demo";
+    if (keyType !== "demo" && keyType !== "pro") {
+      throw new Error("COINGECKO_API_KEY_TYPE must be either 'demo' or 'pro'.");
     }
-    return {
-      usdPerTon: validatedPrice(ton?.["usd"]),
-      provider: "coingecko",
-      quotedAt: new Date(updatedAt).toISOString(),
+    const endpoint = keyType === "pro"
+      ? "https://pro-api.coingecko.com/api/v3/simple/price"
+      : "https://api.coingecko.com/api/v3/simple/price";
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (apiKey) headers[keyType === "pro" ? "x-cg-pro-api-key" : "x-cg-demo-api-key"] = apiKey;
+
+    const makeQuote = (value: unknown, updatedAt: number, provider: TonPriceQuote["provider"]) => {
+      if (
+        !Number.isFinite(updatedAt) ||
+        updatedAt > now() + 30_000 ||
+        now() - updatedAt > TON_PRICE_MAX_AGE_MS
+      ) throw new Error("Price quote is stale or has an invalid timestamp.");
+      const quote: TonPriceQuote = {
+        usdPerTon: validatedPrice(value),
+        provider,
+        quotedAt: new Date(updatedAt).toISOString(),
+      };
+      cachedQuote = quote;
+      cacheExpiresAt = Math.min(now() + cacheTtlMs, updatedAt + TON_PRICE_MAX_AGE_MS);
+      return quote;
     };
-  } catch (error) {
-    primaryError = error;
-  }
-  try {
-    const data = record(await fetchJson(
-      "https://api.coinpaprika.com/v1/tickers/ton-toncoin?quotes=USD",
-      AbortSignal.timeout(timeoutMs),
-    ));
-    const quotes = record(data?.["quotes"]);
-    const usd = record(quotes?.["USD"]);
-    const updatedAt = typeof data?.["last_updated"] === "string"
-      ? Date.parse(data["last_updated"])
-      : Number.NaN;
-    if (!Number.isFinite(updatedAt) || Date.now() - updatedAt > 120_000 ||
-        updatedAt > Date.now() + 30_000) {
-      throw new Error("Fallback TON/USD quote is stale or has an invalid timestamp.");
+
+    let primaryError: unknown;
+    try {
+      const url = `${endpoint}?ids=the-open-network&vs_currencies=usd&include_last_updated_at=true`;
+      const data = record(await fetchJson(
+        fetcher,
+        url,
+        AbortSignal.timeout(5_000),
+        headers,
+      ));
+      const ton = record(data?.["the-open-network"]);
+      const updatedAt = typeof ton?.["last_updated_at"] === "number"
+        ? ton["last_updated_at"] * 1000
+        : Number.NaN;
+      return makeQuote(ton?.["usd"], updatedAt, "coingecko");
+    } catch (error) {
+      primaryError = error;
     }
-    return {
-      usdPerTon: validatedPrice(usd?.["price"]),
-      provider: "coinpaprika",
-      quotedAt: new Date(updatedAt).toISOString(),
-    };
-  } catch (fallbackError) {
-    throw new Error(
-      `TON/USD price providers are unavailable: ${primaryError instanceof Error ? primaryError.message : "primary error"}; ${fallbackError instanceof Error ? fallbackError.message : "fallback error"}`,
-    );
-  }
+
+    try {
+      const data = record(await fetchJson(
+        fetcher,
+        "https://api.coinpaprika.com/v1/tickers/ton-toncoin?quotes=USD",
+        AbortSignal.timeout(5_000),
+      ));
+      const quotes = record(data?.["quotes"]);
+      const usd = record(quotes?.["USD"]);
+      const updatedAt = typeof data?.["last_updated"] === "string"
+        ? Date.parse(data["last_updated"])
+        : Number.NaN;
+      return makeQuote(usd?.["price"], updatedAt, "coinpaprika");
+    } catch (fallbackError) {
+      throw new Error(
+        `TON/USD price is unavailable: CoinGecko ${primaryError instanceof Error ? primaryError.message : "request failed"}; CoinPaprika ${fallbackError instanceof Error ? fallbackError.message : "request failed"}`,
+      );
+    }
+  };
 }
+
+export const fetchTonUsdPrice = createTonUsdPriceFetcher();
 
 function parseTonComment(body: Cell): string | null {
   try {
